@@ -1,169 +1,355 @@
 <?php
-include 'connect.php';
 
-if (!isset($_SESSION['account_id']) || $_SESSION['role'] !== 'player') {
+$serverName = "LAPTOP-LU9GF9V1\\SQLEXPRESS";
+$connectionOptions = [
+    "Database" => "PICKLEBOOK",
+    "Uid" => "",
+    "PWD" => "",
+    "ReturnDatesAsStrings" => true
+];
+
+$connected = sqlsrv_connect($serverName, $connectionOptions);
+if ($connected == false) {
+    die(print_r(sqlsrv_errors(), true));
+}
+
+$loginemail = "";
+$loginpassword = "";
+$pageaction = "";
+if ($_POST) {
+    $loginemail    = $_POST['loginemail'];
+    $loginpassword = $_POST['loginpassword'];
+    $pageaction    = $_POST['pageaction'];
+}
+
+$hidden = '<input type="hidden" name="loginemail" value="' . $loginemail . '">
+           <input type="hidden" name="loginpassword" value="' . $loginpassword . '">
+           <input type="hidden" name="pageaction" value="">';
+
+$toBrowse = $hidden . '<input type="hidden" name="search" value="">
+           <input type="hidden" name="surface" value="">
+           <input type="hidden" name="price" value="">
+           <input type="hidden" name="live" value="">
+           <input type="hidden" name="mode" value="venues">
+           <input type="hidden" name="date" value="">
+           <input type="hidden" name="time" value="">';
+$toBook = $hidden . '<input type="hidden" name="venue_id" value="0">
+           <input type="hidden" name="date" value="">';
+$toOpenPlay = $hidden . '<input type="hidden" name="skill" value="All">
+           <input type="hidden" name="venue_id" value="0">';
+$toAdmin = $hidden . '<input type="hidden" name="venue_id" value="0">';
+
+$sqlLogin = "SELECT * FROM ACCOUNTS WHERE email = '$loginemail' AND password = '$loginpassword'";
+$ansLogin = sqlsrv_query($connected, $sqlLogin);
+$user = sqlsrv_fetch_array($ansLogin);
+
+$is_logged_in = 0;
+$user_role = "guest";
+$account_id = 0;
+if ($user != null) {
+    $is_logged_in = 1;
+    $user_role = $user['role'];
+    $account_id = $user['ACCOUNT_ID'];
+}
+
+$display_name = "Player";
+$avatar_initial = "P";
+$nav_avatar_path = "";
+if ($user != null) {
+    $display_name = $user['username'];
+    $sqlNav = "SELECT first_name, last_name, avatar_path, UPPER(LEFT(first_name, 1)) AS initial
+               FROM PROFILES WHERE ACCOUNT_ID = '$account_id'";
+    $ansNav = sqlsrv_query($connected, $sqlNav);
+    $NAV = sqlsrv_fetch_array($ansNav);
+    if ($NAV != null) {
+        if ($NAV['first_name'] != "") {
+            $display_name = $NAV['first_name'] . " " . $NAV['last_name'];
+            $avatar_initial = $NAV['initial'];
+        }
+        if ($NAV['avatar_path'] != null) {
+            $nav_avatar_path = $NAV['avatar_path'];
+        }
+    }
+}
+
+$has_upcoming_notif = 0;
+if ($user_role == "player") {
+    $sqlNotif = "SELECT COUNT(BOOKING_ID) AS upcoming FROM COURT_BOOKINGS
+                 WHERE ACCOUNT_ID = '$account_id' AND status = 'Confirmed'
+                   AND booking_date >= CONVERT(VARCHAR(10), GETDATE(), 23)";
+    $ansNotif = sqlsrv_query($connected, $sqlNotif);
+    $NOTIF = sqlsrv_fetch_array($ansNotif);
+    if ($NOTIF['upcoming'] > 0) {
+        $has_upcoming_notif = 1;
+    }
+}
+
+if ($user_role != "player") {
     header("Location: login.php");
     exit;
 }
 
-$account_id = (int)$_SESSION['account_id'];
-$player_full_name = trim(($_SESSION['first_name'] ?? '') . ' ' . ($_SESSION['last_name'] ?? ''));
-if ($player_full_name === '') {
-    $player_full_name = $_SESSION['username'] ?? 'Player #' . $account_id;
+$sqlName = "SELECT A.username, P.first_name, P.last_name
+            FROM ACCOUNTS A LEFT JOIN PROFILES P ON A.ACCOUNT_ID = P.ACCOUNT_ID
+            WHERE A.ACCOUNT_ID = '$account_id'";
+$ansName = sqlsrv_query($connected, $sqlName);
+$NameArray = sqlsrv_fetch_array($ansName);
+$player_full_name = $NameArray['first_name'] . " " . $NameArray['last_name'];
+if ($NameArray['first_name'] == "" && $NameArray['last_name'] == "") {
+    $player_full_name = $NameArray['username'];
+    if ($player_full_name == "") {
+        $player_full_name = "Player #" . $account_id;
+    }
 }
 
-$alert_type = '';
-$alert_msg = '';
+$alert_type = "";
+$alert_msg = "";
 
-// Handle Court Booking Cancellation
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_booking'])) {
-    $booking_id = isset($_POST['booking_id']) ? (int)$_POST['booking_id'] : 0;
-    $sql_cancel = "UPDATE COURT_BOOKINGS
-                   SET status = 'Cancelled'
-                   WHERE BOOKING_ID = $booking_id
-                     AND ACCOUNT_ID = $account_id";
-    if (sqlsrv_query($connected, $sql_cancel)) {
-        $alert_type = 'info';
-        $alert_msg = 'Court reservation cancelled and time slot released.';
+if ($pageaction == "cancel") {
+    $booking_id = $_POST['booking_id'];
+    $sql = "UPDATE COURT_BOOKINGS SET status = 'Cancelled'
+            WHERE BOOKING_ID = '$booking_id' AND ACCOUNT_ID = '$account_id'";
+    $result = sqlsrv_query($connected, $sql);
+    if ($result) {
+        $alert_type = "info";
+        $alert_msg = "Court reservation cancelled and time slot released.";
     } else {
-        $alert_type = 'danger';
-        $alert_msg = 'Could not cancel reservation.';
+        $alert_type = "danger";
+        $alert_msg = "Could not cancel reservation.";
     }
 }
 
-// Handle Leave Open Play Roster
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['leave_roster'])) {
-    $roster_id = isset($_POST['roster_id']) ? (int)$_POST['roster_id'] : 0;
-    $sql_leave = "DELETE FROM OPEN_PLAY_ROSTER
-                  WHERE ROSTER_ID = $roster_id
-                    AND ACCOUNT_ID = $account_id";
-    if (sqlsrv_query($connected, $sql_leave)) {
-        $alert_type = 'info';
-        $alert_msg = 'You left the Open Play session.';
+if ($pageaction == "leave") {
+    $roster_id = $_POST['roster_id'];
+    $sql = "DELETE FROM OPEN_PLAY_ROSTER WHERE ROSTER_ID = '$roster_id' AND ACCOUNT_ID = '$account_id'";
+    $result = sqlsrv_query($connected, $sql);
+    if ($result) {
+        $alert_type = "info";
+        $alert_msg = "You left the Open Play session.";
     } else {
-        $alert_type = 'danger';
-        $alert_msg = 'Could not leave Open Play session.';
+        $alert_type = "danger";
+        $alert_msg = "Could not leave Open Play session.";
     }
 }
 
-$today_ymd = date('Y-m-d');
+$sqlToday = "SELECT CONVERT(VARCHAR(10), GETDATE(), 23) AS TODAY";
+$ansToday = sqlsrv_query($connected, $sqlToday);
+$TodayArray = sqlsrv_fetch_array($ansToday);
+$today_ymd = $TodayArray['TODAY'];
 
-// Fetch All Court Bookings for Player and split into Upcoming vs Past Activity
-$upcoming_courts = [];
-$past_activities = [];
+$courtColumns = "CB.BOOKING_ID, CB.status,
+                 'PB-CB-' + RIGHT('0000' + CAST(CB.BOOKING_ID AS VARCHAR(10)), 4) AS ref,
+                 C.court_name + ' (' + C.court_type + ')' AS title,
+                 V.venue_name, V.city,
+                 FORMAT(CAST(CB.booking_date AS DATE), 'MMM dd, yyyy') AS date_label,
+                 FORMAT(CAST(CB.start_time AS DATETIME), 'h:mm tt') + ' – ' +
+                 FORMAT(DATEADD(HOUR, 1, CAST(CB.start_time AS DATETIME)), 'h:mm tt') AS time_range,
+                 FORMAT(CB.amount, 'N2') AS amount_text,
+                 FORMAT(CAST(CB.date_booked AS DATETIME), 'MMM dd, yyyy h:mm tt') AS booked_at";
+$courtFrom = "FROM COURT_BOOKINGS CB
+              JOIN COURTS C ON CB.COURT_ID = C.COURT_ID
+              JOIN VENUES V ON C.VENUE_ID = V.VENUE_ID";
 
-$sql_cb = "SELECT CB.BOOKING_ID, CB.booking_date, CB.start_time, CB.amount, CB.status, CB.date_booked,
-                  C.court_name, C.court_type, C.price_per_hour,
-                  V.venue_name, V.city
-           FROM COURT_BOOKINGS CB
-           JOIN COURTS C ON CB.COURT_ID = C.COURT_ID
-           JOIN VENUES V ON C.VENUE_ID = V.VENUE_ID
-           WHERE CB.ACCOUNT_ID = $account_id
-           ORDER BY CB.booking_date DESC, CB.start_time DESC";
-$res_cb = sqlsrv_query($connected, $sql_cb);
-while ($res_cb && $row = sqlsrv_fetch_array($res_cb, SQLSRV_FETCH_ASSOC)) {
-    $raw_bd = $row['booking_date'];
-    $bd_ymd = ($raw_bd instanceof DateTime) ? $raw_bd->format('Y-m-d') : date('Y-m-d', strtotime((string)$raw_bd));
-    $bd_label = ($raw_bd instanceof DateTime) ? $raw_bd->format('M d, Y') : date('M d, Y', strtotime((string)$raw_bd));
-
-    $raw_st = $row['start_time'];
-    $st_24 = ($raw_st instanceof DateTime) ? $raw_st->format('H:i:s') : substr((string)$raw_st, 0, 8);
-    $st_ts = strtotime($st_24);
-    $time_range = date('g:i A', $st_ts) . ' – ' . date('g:i A', strtotime('+1 hour', $st_ts));
-
-    $booked_at = 'Recorded on PickleBook';
-    if (!empty($row['date_booked'])) {
-        $booked_at = ($row['date_booked'] instanceof DateTime)
-            ? $row['date_booked']->format('M d, Y g:i A')
-            : date('M d, Y g:i A', strtotime((string)$row['date_booked']));
-    }
-
-    $status = $row['status'] ?? 'Confirmed';
-    $item = [
-        'type' => 'Court Rental',
-        'id' => (int)$row['BOOKING_ID'],
-        'ref' => 'PB-CB-' . str_pad((string)$row['BOOKING_ID'], 4, '0', STR_PAD_LEFT),
-        'venue' => $row['venue_name'],
-        'city' => $row['city'],
-        'title' => $row['court_name'] . ' (' . $row['court_type'] . ')',
-        'date_ymd' => $bd_ymd,
-        'date_label' => $bd_label,
-        'time_range' => $time_range,
-        'qty_label' => '1 Hour Private Court',
-        'amount' => (float)$row['amount'],
-        'status' => $status,
-        'booked_at' => $booked_at
-    ];
-
-    if ($bd_ymd >= $today_ymd && strtolower($status) === 'confirmed') {
-        $upcoming_courts[] = $item;
-    } else {
-        if ($bd_ymd < $today_ymd && strtolower($status) === 'confirmed') {
-            $item['status'] = 'Completed';
-        }
-        $past_activities[] = $item;
-    }
-}
-
-// Fetch All Open Play Entries for Player and split into Upcoming vs Past Activity
-$upcoming_openplays = [];
-
-$sql_op = "SELECT R.ROSTER_ID, R.slots_reserved, R.date_joined,
-                  OP.OPENPLAY_ID, OP.title, OP.skill_level, OP.play_date, OP.start_time, OP.end_time, OP.price,
-                  V.venue_name, V.city
-           FROM OPEN_PLAY_ROSTER R
+$opColumns = "R.ROSTER_ID, R.slots_reserved,
+              'PB-OP-' + RIGHT('0000' + CAST(R.ROSTER_ID AS VARCHAR(10)), 4) AS ref,
+              OP.title + ' (' + OP.skill_level + ')' AS title,
+              V.venue_name, V.city,
+              FORMAT(CAST(OP.play_date AS DATE), 'MMM dd, yyyy') AS date_label,
+              FORMAT(CAST(OP.start_time AS DATETIME), 'h:mm tt') + ' – ' +
+              FORMAT(CAST(OP.end_time AS DATETIME), 'h:mm tt') AS time_range,
+              FORMAT(R.slots_reserved * OP.price, 'N2') AS amount_text,
+              FORMAT(CAST(R.date_joined AS DATETIME), 'MMM dd, yyyy h:mm tt') AS booked_at";
+$opFrom = "FROM OPEN_PLAY_ROSTER R
            JOIN OPEN_PLAYS OP ON R.OPENPLAY_ID = OP.OPENPLAY_ID
-           JOIN VENUES V ON OP.VENUE_ID = V.VENUE_ID
-           WHERE R.ACCOUNT_ID = $account_id
-           ORDER BY OP.play_date DESC, OP.start_time DESC";
-$res_op = sqlsrv_query($connected, $sql_op);
-while ($res_op && $op = sqlsrv_fetch_array($res_op, SQLSRV_FETCH_ASSOC)) {
-    $raw_pd = $op['play_date'];
-    $pd_ymd = ($raw_pd instanceof DateTime) ? $raw_pd->format('Y-m-d') : date('Y-m-d', strtotime((string)$raw_pd));
-    $pd_label = ($raw_pd instanceof DateTime) ? $raw_pd->format('M d, Y') : date('M d, Y', strtotime((string)$raw_pd));
+           JOIN VENUES V ON OP.VENUE_ID = V.VENUE_ID";
 
-    $raw_st = $op['start_time'];
-    $st_24 = ($raw_st instanceof DateTime) ? $raw_st->format('H:i:s') : substr((string)$raw_st, 0, 8);
-    $raw_et = $op['end_time'];
-    $et_24 = ($raw_et instanceof DateTime) ? $raw_et->format('H:i:s') : substr((string)$raw_et, 0, 8);
-    $time_range = date('g:i A', strtotime($st_24)) . ' – ' . date('g:i A', strtotime($et_24));
+$whereUpCourts = "WHERE CB.ACCOUNT_ID = '$account_id' AND CB.booking_date >= '$today_ymd' AND CB.status = 'Confirmed'";
+$res_up_courts = sqlsrv_query($connected, "SELECT $courtColumns $courtFrom $whereUpCourts ORDER BY CB.booking_date DESC, CB.start_time DESC");
+$ansCount = sqlsrv_query($connected, "SELECT COUNT(CB.BOOKING_ID) AS total $courtFrom $whereUpCourts");
+$CountArray = sqlsrv_fetch_array($ansCount);
+$count_up_courts = $CountArray['total'];
 
-    $slots = (int)$op['slots_reserved'];
-    $total_amt = $slots * (float)$op['price'];
+$whereUpOp = "WHERE R.ACCOUNT_ID = '$account_id' AND OP.play_date >= '$today_ymd'";
+$res_up_op = sqlsrv_query($connected, "SELECT $opColumns $opFrom $whereUpOp ORDER BY OP.play_date DESC, OP.start_time DESC");
+$ansCount = sqlsrv_query($connected, "SELECT COUNT(R.ROSTER_ID) AS total $opFrom $whereUpOp");
+$CountArray = sqlsrv_fetch_array($ansCount);
+$count_up_op = $CountArray['total'];
 
-    $joined_at = 'Recorded on PickleBook';
-    if (!empty($op['date_joined'])) {
-        $joined_at = ($op['date_joined'] instanceof DateTime)
-            ? $op['date_joined']->format('M d, Y g:i A')
-            : date('M d, Y g:i A', strtotime((string)$op['date_joined']));
-    }
+$wherePastCourts = "WHERE CB.ACCOUNT_ID = '$account_id' AND (CB.booking_date < '$today_ymd' OR CB.status <> 'Confirmed')";
+$res_past_courts = sqlsrv_query($connected, "SELECT $courtColumns, CONVERT(VARCHAR(10), CB.booking_date, 23) AS bd_ymd
+                                             $courtFrom $wherePastCourts ORDER BY CB.booking_date DESC, CB.start_time DESC");
+$ansCount = sqlsrv_query($connected, "SELECT COUNT(CB.BOOKING_ID) AS total $courtFrom $wherePastCourts");
+$CountArray = sqlsrv_fetch_array($ansCount);
+$count_past = $CountArray['total'];
 
-    $op_item = [
-        'type' => 'Open Play',
-        'id' => (int)$op['ROSTER_ID'],
-        'ref' => 'PB-OP-' . str_pad((string)$op['ROSTER_ID'], 4, '0', STR_PAD_LEFT),
-        'venue' => $op['venue_name'],
-        'city' => $op['city'],
-        'title' => $op['title'] . ' (' . $op['skill_level'] . ')',
-        'date_ymd' => $pd_ymd,
-        'date_label' => $pd_label,
-        'time_range' => $time_range,
-        'qty_label' => $slots . ' Player Slot' . ($slots === 1 ? '' : 's'),
-        'amount' => $total_amt,
-        'status' => ($pd_ymd >= $today_ymd) ? 'Joined' : 'Completed',
-        'booked_at' => $joined_at
-    ];
-
-    if ($pd_ymd >= $today_ymd) {
-        $upcoming_openplays[] = $op_item;
-    } else {
-        $past_activities[] = $op_item;
-    }
-}
-
-$pagetitle = "My Bookings & History | PickleBook";
-include 'header.php';
+$wherePastOp = "WHERE R.ACCOUNT_ID = '$account_id' AND OP.play_date < '$today_ymd'";
+$res_past_op = sqlsrv_query($connected, "SELECT $opColumns $opFrom $wherePastOp ORDER BY OP.play_date DESC, OP.start_time DESC");
+$ansCount = sqlsrv_query($connected, "SELECT COUNT(R.ROSTER_ID) AS total $opFrom $wherePastOp");
+$CountArray = sqlsrv_fetch_array($ansCount);
+$count_past = $count_past + $CountArray['total'];
 ?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My Bookings &amp; History | PickleBook</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="picklebook.css">
+</head>
+<body>
+
+<nav class="navbar navbar-expand-lg site-navbar sticky-top">
+    <section class="container d-flex flex-wrap align-items-center justify-content-between gap-3">
+        <form class="pb-link-form" action="index.php" method="POST">
+            <?php echo $hidden; ?>
+            <button type="submit" class="navbar-brand d-inline-flex align-items-center m-0 pb-link-button">
+                <img src="images/picklebook-logo.jpg" alt="PickleBook" style="height: 38px; width: auto; border-radius: 6px;">
+            </button>
+        </form>
+
+        <ul class="nav nav-pill-group align-items-center mx-auto">
+            <li class="nav-item">
+                <form class="pb-link-form" action="index.php" method="POST">
+                    <?php echo $hidden; ?>
+                    <button type="submit" class="nav-link pb-link-button">Home</button>
+                </form>
+            </li>
+            <li class="nav-item">
+                <form class="pb-link-form" action="player_home.php" method="POST">
+                    <?php echo $toBrowse; ?>
+                    <button type="submit" class="nav-link pb-link-button">Browse venues</button>
+                </form>
+            </li>
+            <li class="nav-item">
+                <form class="pb-link-form" action="open_play.php" method="POST">
+                    <?php echo $toOpenPlay; ?>
+                    <button type="submit" class="nav-link pb-link-button">Open play</button>
+                </form>
+            </li>
+
+            <?php if ($user_role == "player") { ?>
+                <li class="nav-item">
+                    <form class="pb-link-form" action="my_bookings.php" method="POST">
+                        <?php echo $hidden; ?>
+                        <button type="submit" class="nav-link pb-link-button active">My bookings</button>
+                    </form>
+                </li>
+            <?php } else if ($user_role == "manager") { ?>
+                <li class="nav-item">
+                    <form class="pb-link-form" action="admin.php" method="POST">
+                        <?php echo $toAdmin; ?>
+                        <button type="submit" class="nav-link pb-link-button">Admin workspace</button>
+                    </form>
+                </li>
+            <?php } else { ?>
+                <li class="nav-item">
+                    <form class="pb-link-form" action="register.php" method="POST">
+                        <?php echo $hidden; ?>
+                        <input type="hidden" name="role" value="manager">
+                        <button type="submit" class="nav-link pb-link-button">For owners</button>
+                    </form>
+                </li>
+            <?php } ?>
+        </ul>
+
+        <section class="d-flex align-items-center gap-2">
+            <form class="pb-link-form" action="index.php" method="POST">
+                <?php echo $hidden; ?>
+                <button type="submit" class="btn-nav-circle pb-link-button" title="Public storefront" aria-label="Public storefront">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                        <line x1="8" y1="21" x2="16" y2="21"></line>
+                        <line x1="12" y1="17" x2="12" y2="21"></line>
+                    </svg>
+                </button>
+            </form>
+
+            <?php if ($is_logged_in == 1) { ?>
+                <?php if ($user_role == "manager") { ?>
+                    <form class="pb-link-form" action="admin.php" method="POST">
+                        <?php echo $toAdmin; ?>
+                        <button type="submit" class="btn-nav-circle position-relative pb-link-button" title="Manage schedule" aria-label="Notifications">
+                <?php } else { ?>
+                    <form class="pb-link-form" action="my_bookings.php" method="POST">
+                        <?php echo $hidden; ?>
+                        <button type="submit" class="btn-nav-circle position-relative pb-link-button" title="Upcoming bookings" aria-label="Notifications">
+                <?php } ?>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                        </svg>
+                        <?php if ($has_upcoming_notif == 1) { ?>
+                            <span class="position-absolute top-0 end-0 translate-middle p-1 rounded-circle" style="background-color: #DD2E28;" aria-hidden="true"></span>
+                        <?php } ?>
+                    </button>
+                </form>
+
+                <section class="dropdown">
+                    <button type="button"
+                            class="btn-nav-circle border-0 overflow-hidden p-0"
+                            data-bs-toggle="dropdown"
+                            aria-expanded="false"
+                            aria-label="Account menu"
+                            style="background-color: #DD2E28; color: #FFFFFF; font-weight: 700; font-size: 0.9rem;">
+                        <?php if ($nav_avatar_path != "") { ?>
+                            <img src="<?php echo $nav_avatar_path; ?>" alt="<?php echo $display_name; ?>" style="width: 100%; height: 100%; object-fit: cover;">
+                        <?php } else { ?>
+                            <span><?php echo $avatar_initial; ?></span>
+                        <?php } ?>
+                    </button>
+
+                    <ul class="dropdown-menu dropdown-menu-end dropdown-menu-pb mt-2">
+                        <li class="px-3 py-2">
+                            <strong class="d-block text-light small"><?php echo $display_name; ?></strong>
+                            <span class="small" style="color: #8A847C;"><?php if ($user_role == "manager") { echo "Venue Manager"; } else { echo "Player Account"; } ?></span>
+                        </li>
+                        <li><hr class="dropdown-divider" style="border-color: #363331;"></li>
+                        <li>
+                            <form class="pb-link-form" action="profile.php" method="POST">
+                                <?php echo $hidden; ?>
+                                <button type="submit" class="dropdown-item">My Profile</button>
+                            </form>
+                        </li>
+                        <?php if ($user_role == "manager") { ?>
+                            <li>
+                                <form class="pb-link-form" action="admin.php" method="POST">
+                                    <?php echo $toAdmin; ?>
+                                    <button type="submit" class="dropdown-item">Admin Workspace</button>
+                                </form>
+                            </li>
+                        <?php } else { ?>
+                            <li>
+                                <form class="pb-link-form" action="my_bookings.php" method="POST">
+                                    <?php echo $hidden; ?>
+                                    <button type="submit" class="dropdown-item active">My Bookings</button>
+                                </form>
+                            </li>
+                            <li>
+                                <form class="pb-link-form" action="open_play.php" method="POST">
+                                    <?php echo $toOpenPlay; ?>
+                                    <button type="submit" class="dropdown-item">Open Play</button>
+                                </form>
+                            </li>
+                        <?php } ?>
+                        <li><hr class="dropdown-divider" style="border-color: #363331;"></li>
+                        <li>
+                            <a class="dropdown-item text-danger fw-semibold" href="logout.php">Sign Out</a>
+                        </li>
+                    </ul>
+                </section>
+            <?php } else { ?>
+                <a href="login.php" class="pb-btn-ghost-pill py-2 px-3">Sign in</a>
+                <a href="register.php" class="btn btn-picklebook py-2 px-3">Get started</a>
+            <?php } ?>
+        </section>
+    </section>
+</nav>
+
+<main></main>
 
 <style>
 .pb-dash-panel {
@@ -263,8 +449,14 @@ include 'header.php';
             </article>
 
             <nav class="d-flex flex-wrap gap-2">
-                <a href="player_home.php" class="btn btn-picklebook">Book a court</a>
-                <a href="open_play.php" class="pb-btn-ghost-pill">Join open play</a>
+                <form class="pb-link-form" action="player_home.php" method="POST">
+                    <?php echo $toBrowse; ?>
+                    <button type="submit" class="btn btn-picklebook">Book a court</button>
+                </form>
+                <form class="pb-link-form" action="open_play.php" method="POST">
+                    <?php echo $toOpenPlay; ?>
+                    <button type="submit" class="pb-btn-ghost-pill pb-link-button">Join open play</button>
+                </form>
             </nav>
         </header>
     </section>
@@ -272,23 +464,22 @@ include 'header.php';
 
 <section class="pb-dark-band">
     <section class="container d-flex flex-column gap-5">
-        <?php if ($alert_msg !== ''): ?>
+        <?php if ($alert_msg != "") { ?>
             <section class="alert alert-<?php echo $alert_type; ?> rounded-4 mb-0" role="alert">
-                <?php echo htmlspecialchars($alert_msg); ?>
+                <?php echo $alert_msg; ?>
             </section>
-        <?php endif; ?>
+        <?php } ?>
 
-        <!-- 1. Upcoming Court Reservations -->
         <section class="pb-dash-panel">
             <header class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
                 <article>
                     <span class="pb-eyebrow mb-1">UPCOMING RENTALS</span>
                     <h2 class="h4 fw-bold text-light mb-0">Reserved Private Courts</h2>
                 </article>
-                <span class="pb-count-pill"><?php echo count($upcoming_courts); ?> active</span>
+                <span class="pb-count-pill"><?php echo $count_up_courts; ?> active</span>
             </header>
 
-            <?php if (count($upcoming_courts) > 0): ?>
+            <?php if ($count_up_courts > 0) { ?>
                 <section class="table-responsive pb-table-shell">
                     <table class="table pb-dash-table">
                         <thead>
@@ -302,21 +493,27 @@ include 'header.php';
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($upcoming_courts as $cb): ?>
+                            <?php
+                            while ($cb = sqlsrv_fetch_array($res_up_courts)) {
+                                $booked_at = "Recorded on PickleBook";
+                                if ($cb['booked_at'] != null) {
+                                    $booked_at = $cb['booked_at'];
+                                }
+                            ?>
                                 <tr>
-                                    <td class="fw-bold" style="color: #FF8A85;"><?php echo htmlspecialchars($cb['ref']); ?></td>
+                                    <td class="fw-bold" style="color: #FF8A85;"><?php echo $cb['ref']; ?></td>
                                     <td>
-                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo htmlspecialchars($cb['venue']); ?></strong>
-                                        <span class="small" style="color: #ACA69C;"><?php echo htmlspecialchars($cb['title']); ?></span>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $cb['venue_name']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $cb['title']; ?></span>
                                     </td>
                                     <td>
-                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo htmlspecialchars($cb['date_label']); ?></strong>
-                                        <span class="small" style="color: #ACA69C;"><?php echo htmlspecialchars($cb['time_range']); ?></span>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $cb['date_label']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $cb['time_range']; ?></span>
                                     </td>
-                                    <td class="fw-bold" style="color: #F4F2EC;">&#8369;<?php echo number_format($cb['amount'], 2); ?></td>
+                                    <td class="fw-bold" style="color: #F4F2EC;">&#8369;<?php echo $cb['amount_text']; ?></td>
                                     <td>
                                         <span class="badge rounded-pill" style="background-color: rgba(34, 197, 94, 0.18); color: #4ADE80; border: 1px solid rgba(34, 197, 94, 0.4);">
-                                            <?php echo htmlspecialchars($cb['status']); ?>
+                                            <?php echo $cb['status']; ?>
                                         </span>
                                     </td>
                                     <td class="text-end">
@@ -325,47 +522,53 @@ include 'header.php';
                                                     class="pb-receipt-btn"
                                                     data-bs-toggle="modal"
                                                     data-bs-target="#receiptModal"
-                                                    data-ref="<?php echo htmlspecialchars($cb['ref'], ENT_QUOTES); ?>"
-                                                    data-type="<?php echo htmlspecialchars($cb['type'], ENT_QUOTES); ?>"
-                                                    data-venue="<?php echo htmlspecialchars($cb['venue'] . ' (' . $cb['city'] . ')', ENT_QUOTES); ?>"
-                                                    data-item="<?php echo htmlspecialchars($cb['title'], ENT_QUOTES); ?>"
-                                                    data-schedule="<?php echo htmlspecialchars($cb['date_label'] . ' | ' . $cb['time_range'], ENT_QUOTES); ?>"
-                                                    data-qty="<?php echo htmlspecialchars($cb['qty_label'], ENT_QUOTES); ?>"
-                                                    data-amount="&#8369;<?php echo number_format($cb['amount'], 2); ?>"
-                                                    data-status="<?php echo htmlspecialchars($cb['status'], ENT_QUOTES); ?>"
-                                                    data-recorded="<?php echo htmlspecialchars($cb['booked_at'], ENT_QUOTES); ?>">
+                                                    data-ref="<?php echo $cb['ref']; ?>"
+                                                    data-type="Court Rental"
+                                                    data-venue="<?php echo $cb['venue_name'] . ' (' . $cb['city'] . ')'; ?>"
+                                                    data-item="<?php echo $cb['title']; ?>"
+                                                    data-schedule="<?php echo $cb['date_label'] . ' | ' . $cb['time_range']; ?>"
+                                                    data-qty="<?php echo '1 Hour Private Court'; ?>"
+                                                    data-amount="&#8369;<?php echo $cb['amount_text']; ?>"
+                                                    data-status="<?php echo $cb['status']; ?>"
+                                                    data-recorded="<?php echo $booked_at; ?>">
                                                 Receipt
                                             </button>
 
                                             <form method="POST" action="my_bookings.php" class="d-inline" onsubmit="return confirm('Cancel this court reservation?');">
-                                                <input type="hidden" name="booking_id" value="<?php echo $cb['id']; ?>">
-                                                <button type="submit" name="cancel_booking" class="btn btn-sm btn-outline-danger rounded-pill px-3">
+                                                <?php echo $hidden; ?>
+                                                <input type="hidden" name="pageaction" value="cancel">
+                                                <input type="hidden" name="booking_id" value="<?php echo $cb['BOOKING_ID']; ?>">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill px-3">
                                                     Cancel
                                                 </button>
                                             </form>
                                         </section>
                                     </td>
                                 </tr>
-                            <?php endforeach; ?>
+                            <?php } ?>
                         </tbody>
                     </table>
                 </section>
-            <?php else: ?>
-                <p class="small mb-0" style="color: #9D978E;">No upcoming private court reservations. <a href="player_home.php" class="pb-view-link ms-1">Browse venues &rarr;</a></p>
-            <?php endif; ?>
+            <?php } else { ?>
+                <section class="small mb-0" style="color: #9D978E;">No upcoming private court reservations.
+                    <form class="pb-link-form" action="player_home.php" method="POST">
+                        <?php echo $toBrowse; ?>
+                        <button type="submit" class="pb-view-link ms-1 pb-link-button">Browse venues &rarr;</button>
+                    </form>
+                </section>
+            <?php } ?>
         </section>
 
-        <!-- 2. Upcoming Open Play Games -->
         <section class="pb-dash-panel">
             <header class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
                 <article>
                     <span class="pb-eyebrow mb-1">COMMUNITY ROTATIONS</span>
                     <h2 class="h4 fw-bold text-light mb-0">Joined Open Play Sessions</h2>
                 </article>
-                <span class="pb-count-pill"><?php echo count($upcoming_openplays); ?> active</span>
+                <span class="pb-count-pill"><?php echo $count_up_op; ?> active</span>
             </header>
 
-            <?php if (count($upcoming_openplays) > 0): ?>
+            <?php if ($count_up_op > 0) { ?>
                 <section class="table-responsive pb-table-shell">
                     <table class="table pb-dash-table">
                         <thead>
@@ -379,24 +582,34 @@ include 'header.php';
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($upcoming_openplays as $op): ?>
+                            <?php
+                            while ($op = sqlsrv_fetch_array($res_up_op)) {
+                                $booked_at = "Recorded on PickleBook";
+                                if ($op['booked_at'] != null) {
+                                    $booked_at = $op['booked_at'];
+                                }
+                                $qty_label = $op['slots_reserved'] . " Player Slot";
+                                if ($op['slots_reserved'] != 1) {
+                                    $qty_label = $qty_label . "s";
+                                }
+                            ?>
                                 <tr>
-                                    <td class="fw-bold" style="color: #FF8A85;"><?php echo htmlspecialchars($op['ref']); ?></td>
+                                    <td class="fw-bold" style="color: #FF8A85;"><?php echo $op['ref']; ?></td>
                                     <td>
-                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo htmlspecialchars($op['title']); ?></strong>
-                                        <span class="small" style="color: #ACA69C;"><?php echo htmlspecialchars($op['venue']); ?></span>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $op['title']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $op['venue_name']; ?></span>
                                     </td>
                                     <td>
-                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo htmlspecialchars($op['date_label']); ?></strong>
-                                        <span class="small" style="color: #ACA69C;"><?php echo htmlspecialchars($op['time_range']); ?></span>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $op['date_label']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $op['time_range']; ?></span>
                                     </td>
                                     <td>
-                                        <strong class="d-block" style="color: #F4F2EC;">&#8369;<?php echo number_format($op['amount'], 2); ?></strong>
-                                        <span class="small" style="color: #ACA69C;"><?php echo htmlspecialchars($op['qty_label']); ?></span>
+                                        <strong class="d-block" style="color: #F4F2EC;">&#8369;<?php echo $op['amount_text']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $qty_label; ?></span>
                                     </td>
                                     <td>
                                         <span class="badge rounded-pill" style="background-color: rgba(34, 197, 94, 0.18); color: #4ADE80; border: 1px solid rgba(34, 197, 94, 0.4);">
-                                            <?php echo htmlspecialchars($op['status']); ?>
+                                            Joined
                                         </span>
                                     </td>
                                     <td class="text-end">
@@ -405,47 +618,53 @@ include 'header.php';
                                                     class="pb-receipt-btn"
                                                     data-bs-toggle="modal"
                                                     data-bs-target="#receiptModal"
-                                                    data-ref="<?php echo htmlspecialchars($op['ref'], ENT_QUOTES); ?>"
-                                                    data-type="<?php echo htmlspecialchars($op['type'], ENT_QUOTES); ?>"
-                                                    data-venue="<?php echo htmlspecialchars($op['venue'] . ' (' . $op['city'] . ')', ENT_QUOTES); ?>"
-                                                    data-item="<?php echo htmlspecialchars($op['title'], ENT_QUOTES); ?>"
-                                                    data-schedule="<?php echo htmlspecialchars($op['date_label'] . ' | ' . $op['time_range'], ENT_QUOTES); ?>"
-                                                    data-qty="<?php echo htmlspecialchars($op['qty_label'], ENT_QUOTES); ?>"
-                                                    data-amount="&#8369;<?php echo number_format($op['amount'], 2); ?>"
-                                                    data-status="<?php echo htmlspecialchars($op['status'], ENT_QUOTES); ?>"
-                                                    data-recorded="<?php echo htmlspecialchars($op['booked_at'], ENT_QUOTES); ?>">
+                                                    data-ref="<?php echo $op['ref']; ?>"
+                                                    data-type="Open Play"
+                                                    data-venue="<?php echo $op['venue_name'] . ' (' . $op['city'] . ')'; ?>"
+                                                    data-item="<?php echo $op['title']; ?>"
+                                                    data-schedule="<?php echo $op['date_label'] . ' | ' . $op['time_range']; ?>"
+                                                    data-qty="<?php echo $qty_label; ?>"
+                                                    data-amount="&#8369;<?php echo $op['amount_text']; ?>"
+                                                    data-status="<?php echo 'Joined'; ?>"
+                                                    data-recorded="<?php echo $booked_at; ?>">
                                                 Receipt
                                             </button>
 
                                             <form method="POST" action="my_bookings.php" class="d-inline" onsubmit="return confirm('Leave this Open Play roster?');">
-                                                <input type="hidden" name="roster_id" value="<?php echo $op['id']; ?>">
-                                                <button type="submit" name="leave_roster" class="btn btn-sm btn-outline-danger rounded-pill px-3">
+                                                <?php echo $hidden; ?>
+                                                <input type="hidden" name="pageaction" value="leave">
+                                                <input type="hidden" name="roster_id" value="<?php echo $op['ROSTER_ID']; ?>">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill px-3">
                                                     Leave
                                                 </button>
                                             </form>
                                         </section>
                                     </td>
                                 </tr>
-                            <?php endforeach; ?>
+                            <?php } ?>
                         </tbody>
                     </table>
                 </section>
-            <?php else: ?>
-                <p class="small mb-0" style="color: #9D978E;">No upcoming Open Play games joined yet. <a href="open_play.php" class="pb-view-link ms-1">Explore Open Play &rarr;</a></p>
-            <?php endif; ?>
+            <?php } else { ?>
+                <section class="small mb-0" style="color: #9D978E;">No upcoming Open Play games joined yet.
+                    <form class="pb-link-form" action="open_play.php" method="POST">
+                        <?php echo $toOpenPlay; ?>
+                        <button type="submit" class="pb-view-link ms-1 pb-link-button">Explore Open Play &rarr;</button>
+                    </form>
+                </section>
+            <?php } ?>
         </section>
 
-        <!-- 3. Past Activity & Historical Log -->
         <section class="pb-dash-panel">
             <header class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
                 <article>
                     <span class="pb-eyebrow mb-1">HISTORICAL LOG</span>
                     <h2 class="h4 fw-bold text-light mb-0">Past Activity &amp; Receipts</h2>
                 </article>
-                <span class="pb-count-pill"><?php echo count($past_activities); ?> record<?php echo count($past_activities) === 1 ? '' : 's'; ?></span>
+                <span class="pb-count-pill"><?php echo $count_past; ?> record<?php if ($count_past != 1) { echo "s"; } ?></span>
             </header>
 
-            <?php if (count($past_activities) > 0): ?>
+            <?php if ($count_past > 0) { ?>
                 <section class="table-responsive pb-table-shell">
                     <table class="table pb-dash-table">
                         <thead>
@@ -460,67 +679,134 @@ include 'header.php';
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($past_activities as $hist):
-                                $is_cancelled = (strtolower($hist['status']) === 'cancelled');
+                            <?php
+                            while ($hist = sqlsrv_fetch_array($res_past_courts)) {
+                                $booked_at = "Recorded on PickleBook";
+                                if ($hist['booked_at'] != null) {
+                                    $booked_at = $hist['booked_at'];
+                                }
+                                $qty_label = "1 Hour Private Court";
+                                $hist_status = $hist['status'];
+                                if ($hist['bd_ymd'] < $today_ymd && $hist_status == "Confirmed") {
+                                    $hist_status = "Completed";
+                                }
                             ?>
                                 <tr>
-                                    <td class="fw-bold" style="color: #D8D3C8;"><?php echo htmlspecialchars($hist['ref']); ?></td>
+                                    <td class="fw-bold" style="color: #D8D3C8;"><?php echo $hist['ref']; ?></td>
                                     <td>
                                         <span class="pb-surface-pill">
                                             <span class="pb-media-dot"></span>
-                                            <span><?php echo htmlspecialchars($hist['type']); ?></span>
+                                            <span>Court Rental</span>
                                         </span>
                                     </td>
                                     <td>
-                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo htmlspecialchars($hist['venue']); ?></strong>
-                                        <span class="small" style="color: #ACA69C;"><?php echo htmlspecialchars($hist['title']); ?></span>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $hist['venue_name']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $hist['title']; ?></span>
                                     </td>
                                     <td>
-                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo htmlspecialchars($hist['date_label']); ?></strong>
-                                        <span class="small" style="color: #ACA69C;"><?php echo htmlspecialchars($hist['time_range']); ?></span>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $hist['date_label']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $hist['time_range']; ?></span>
                                     </td>
-                                    <td class="fw-bold" style="color: #F4F2EC;">&#8369;<?php echo number_format($hist['amount'], 2); ?></td>
+                                    <td class="fw-bold" style="color: #F4F2EC;">&#8369;<?php echo $hist['amount_text']; ?></td>
                                     <td>
-                                        <?php if ($is_cancelled): ?>
+                                        <?php if ($hist_status == "Cancelled") { ?>
                                             <span class="badge rounded-pill" style="background-color: rgba(221, 46, 40, 0.18); color: #FF8A85; border: 1px solid rgba(221, 46, 40, 0.45);">
                                                 Cancelled
                                             </span>
-                                        <?php else: ?>
+                                        <?php } else { ?>
                                             <span class="badge rounded-pill" style="background-color: rgba(255, 255, 255, 0.08); color: #E6E2D8; border: 1px solid rgba(255, 255, 255, 0.2);">
-                                                <?php echo htmlspecialchars($hist['status']); ?>
+                                                <?php echo $hist_status; ?>
                                             </span>
-                                        <?php endif; ?>
+                                        <?php } ?>
                                     </td>
                                     <td class="text-end">
                                         <button type="button"
-                                                class="pb-receipt-btn"
-                                                data-bs-toggle="modal"
-                                                data-bs-target="#receiptModal"
-                                                data-ref="<?php echo htmlspecialchars($hist['ref'], ENT_QUOTES); ?>"
-                                                data-type="<?php echo htmlspecialchars($hist['type'], ENT_QUOTES); ?>"
-                                                data-venue="<?php echo htmlspecialchars($hist['venue'] . ' (' . $hist['city'] . ')', ENT_QUOTES); ?>"
-                                                data-item="<?php echo htmlspecialchars($hist['title'], ENT_QUOTES); ?>"
-                                                data-schedule="<?php echo htmlspecialchars($hist['date_label'] . ' | ' . $hist['time_range'], ENT_QUOTES); ?>"
-                                                data-qty="<?php echo htmlspecialchars($hist['qty_label'], ENT_QUOTES); ?>"
-                                                data-amount="&#8369;<?php echo number_format($hist['amount'], 2); ?>"
-                                                data-status="<?php echo htmlspecialchars($hist['status'], ENT_QUOTES); ?>"
-                                                data-recorded="<?php echo htmlspecialchars($hist['booked_at'], ENT_QUOTES); ?>">
-                                            View Receipt
-                                        </button>
+                                                    class="pb-receipt-btn"
+                                                    data-bs-toggle="modal"
+                                                    data-bs-target="#receiptModal"
+                                                    data-ref="<?php echo $hist['ref']; ?>"
+                                                    data-type="Court Rental"
+                                                    data-venue="<?php echo $hist['venue_name'] . ' (' . $hist['city'] . ')'; ?>"
+                                                    data-item="<?php echo $hist['title']; ?>"
+                                                    data-schedule="<?php echo $hist['date_label'] . ' | ' . $hist['time_range']; ?>"
+                                                    data-qty="<?php echo $qty_label; ?>"
+                                                    data-amount="&#8369;<?php echo $hist['amount_text']; ?>"
+                                                    data-status="<?php echo $hist_status; ?>"
+                                                    data-recorded="<?php echo $booked_at; ?>">
+                                                View Receipt
+                                            </button>
                                     </td>
                                 </tr>
-                            <?php endforeach; ?>
+                            <?php } ?>
+                            <?php
+                            while ($hist = sqlsrv_fetch_array($res_past_op)) {
+                                $booked_at = "Recorded on PickleBook";
+                                if ($hist['booked_at'] != null) {
+                                    $booked_at = $hist['booked_at'];
+                                }
+                                $qty_label = $hist['slots_reserved'] . " Player Slot";
+                                if ($hist['slots_reserved'] != 1) {
+                                    $qty_label = $qty_label . "s";
+                                }
+                                $hist_status = "Completed";
+                            ?>
+                                <tr>
+                                    <td class="fw-bold" style="color: #D8D3C8;"><?php echo $hist['ref']; ?></td>
+                                    <td>
+                                        <span class="pb-surface-pill">
+                                            <span class="pb-media-dot"></span>
+                                            <span>Open Play</span>
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $hist['venue_name']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $hist['title']; ?></span>
+                                    </td>
+                                    <td>
+                                        <strong class="d-block" style="color: #F4F2EC;"><?php echo $hist['date_label']; ?></strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $hist['time_range']; ?></span>
+                                    </td>
+                                    <td class="fw-bold" style="color: #F4F2EC;">&#8369;<?php echo $hist['amount_text']; ?></td>
+                                    <td>
+                                        <?php if ($hist_status == "Cancelled") { ?>
+                                            <span class="badge rounded-pill" style="background-color: rgba(221, 46, 40, 0.18); color: #FF8A85; border: 1px solid rgba(221, 46, 40, 0.45);">
+                                                Cancelled
+                                            </span>
+                                        <?php } else { ?>
+                                            <span class="badge rounded-pill" style="background-color: rgba(255, 255, 255, 0.08); color: #E6E2D8; border: 1px solid rgba(255, 255, 255, 0.2);">
+                                                <?php echo $hist_status; ?>
+                                            </span>
+                                        <?php } ?>
+                                    </td>
+                                    <td class="text-end">
+                                        <button type="button"
+                                                    class="pb-receipt-btn"
+                                                    data-bs-toggle="modal"
+                                                    data-bs-target="#receiptModal"
+                                                    data-ref="<?php echo $hist['ref']; ?>"
+                                                    data-type="Open Play"
+                                                    data-venue="<?php echo $hist['venue_name'] . ' (' . $hist['city'] . ')'; ?>"
+                                                    data-item="<?php echo $hist['title']; ?>"
+                                                    data-schedule="<?php echo $hist['date_label'] . ' | ' . $hist['time_range']; ?>"
+                                                    data-qty="<?php echo $qty_label; ?>"
+                                                    data-amount="&#8369;<?php echo $hist['amount_text']; ?>"
+                                                    data-status="<?php echo $hist_status; ?>"
+                                                    data-recorded="<?php echo $booked_at; ?>">
+                                                View Receipt
+                                            </button>
+                                    </td>
+                                </tr>
+                            <?php } ?>
                         </tbody>
                     </table>
                 </section>
-            <?php else: ?>
+            <?php } else { ?>
                 <p class="small mb-0" style="color: #9D978E;">Completed or cancelled court bookings and past Open Play sessions will appear here with full receipt details.</p>
-            <?php endif; ?>
+            <?php } ?>
         </section>
     </section>
 </section>
 
-<!-- Official Booking Receipt Modal -->
 <section class="modal fade pb-receipt-modal" id="receiptModal" tabindex="-1" aria-labelledby="receiptModalLabel" aria-hidden="true">
     <section class="modal-dialog modal-dialog-centered">
         <section class="modal-content p-2">
@@ -540,7 +826,7 @@ include 'header.php';
                     </p>
                     <p class="d-flex justify-content-between mb-1">
                         <span style="color: #8A847C;">Player Name</span>
-                        <strong><?php echo htmlspecialchars($player_full_name); ?></strong>
+                        <strong><?php echo $player_full_name; ?></strong>
                     </p>
                     <p class="d-flex justify-content-between mb-1">
                         <span style="color: #8A847C;">Booking Type</span>
@@ -581,7 +867,6 @@ include 'header.php';
             </section>
 
             <footer class="modal-footer border-0 pt-1">
-                <button type="button" class="pb-btn-ghost-pill" onclick="window.print()">Print Receipt</button>
                 <button type="button" class="btn btn-picklebook px-4" data-bs-dismiss="modal">Done</button>
             </footer>
         </section>
@@ -609,4 +894,77 @@ include 'header.php';
 })();
 </script>
 
-<?php include 'footer.php'; ?>
+</main>
+
+    <footer class="pt-5 pb-4 mt-0">
+        <section class="container">
+            <section class="row g-4 pb-5">
+                <article class="col-12 col-lg-5">
+                    <img src="images/picklebook-logo.jpg" alt="PickleBook" height="40" class="mb-3">
+                    <p class="pb-eyebrow d-block mb-2">FIND. BOOK. PLAY.</p>
+                    <p class="small mb-0" style="color: #9D978E; max-width: 340px; line-height: 1.65;">
+                        Find and book pickleball courts with less back-and-forth, while venue teams keep schedules, open plays, and storefronts together.
+                    </p>
+                </article>
+
+                <article class="col-6 col-md-4 col-lg-2">
+                    <h4 class="pb-footer-heading">For players</h4>
+                    <a href="index.php#venues" class="pb-footer-link">Browse venues</a>
+                    <a href="index.php#openplay" class="pb-footer-link">Open play</a>
+                    <a href="register.php?role=player" class="pb-footer-link">Create account</a>
+                    <a href="login.php" class="pb-footer-link">Sign in</a>
+                </article>
+
+                <article class="col-6 col-md-4 col-lg-2">
+                    <h4 class="pb-footer-heading">For venue teams</h4>
+                    <a href="index.php#owners" class="pb-footer-link">Why PickleBook</a>
+                    <a href="register.php?role=manager" class="pb-footer-link">List your venue</a>
+                    <a href="login.php" class="pb-footer-link">Owner sign in</a>
+                </article>
+
+                <article class="col-12 col-md-4 col-lg-3">
+                    <h4 class="pb-footer-heading">Connect with us</h4>
+                    <a href="index.php#faq" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path>
+                        </svg>
+                        Facebook
+                    </a>
+                    <a href="index.php#faq" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
+                            <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
+                            <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+                        </svg>
+                        Instagram
+                    </a>
+                    <a href="index.php#faq" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"></path>
+                        </svg>
+                        TikTok
+                    </a>
+                    <a href="mailto:hello@picklebook.ph" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                            <polyline points="22,6 12,13 2,6"></polyline>
+                        </svg>
+                        hello@picklebook.ph
+                    </a>
+                </article>
+            </section>
+
+            <section class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-4" style="border-top: 1px solid #33302E;">
+                <p class="small mb-0" style="color: #7D7870;">&copy; 2026 PickleBook PH. All rights reserved.</p>
+                <nav class="d-flex gap-3">
+                    <a href="index.php#faq" class="pb-footer-link mb-0">Terms</a>
+                    <a href="index.php#faq" class="pb-footer-link mb-0">Privacy</a>
+                    <a href="index.php#faq" class="pb-footer-link mb-0">Court Guidelines</a>
+                </nav>
+            </section>
+        </section>
+    </footer>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
