@@ -1,277 +1,469 @@
 <?php
-include 'connect.php';
 
-$is_player = (isset($_SESSION['account_id']) && $_SESSION['role'] === 'player');
-$current_account_id = isset($_SESSION['account_id']) ? (int)$_SESSION['account_id'] : 0;
+$serverName = "LAPTOP-LU9GF9V1\\SQLEXPRESS";
+$connectionOptions = [
+    "Database" => "PICKLEBOOK",
+    "Uid" => "",
+    "PWD" => "",
+    "ReturnDatesAsStrings" => true
+];
 
-$search = isset($_GET['search']) ? trim($_GET['search']) : '';
-$skill_filter = isset($_GET['skill']) ? trim($_GET['skill']) : '';
-$venue_filter = isset($_GET['venue_id']) ? (int)$_GET['venue_id'] : 0;
-$date_filter = isset($_GET['date_cat']) ? trim($_GET['date_cat']) : '';
+$connected = sqlsrv_connect($serverName, $connectionOptions);
+if ($connected == false) {
+    die(print_r(sqlsrv_errors(), true));
+}
 
-$alert_type = '';
-$alert_msg = '';
+$loginemail = "";
+$loginpassword = "";
+$pageaction = "";
+if ($_POST) {
+    $loginemail    = $_POST['loginemail'];
+    $loginpassword = $_POST['loginpassword'];
+    $pageaction    = $_POST['pageaction'];
+}
 
-// Handle Join Open Play Submission
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['join_openplay'])) {
-    if (!$is_player) {
+$hidden = '<input type="hidden" name="loginemail" value="' . $loginemail . '">
+           <input type="hidden" name="loginpassword" value="' . $loginpassword . '">
+           <input type="hidden" name="pageaction" value="">';
+
+$toBrowse = $hidden . '<input type="hidden" name="search" value="">
+           <input type="hidden" name="surface" value="">
+           <input type="hidden" name="price" value="">
+           <input type="hidden" name="live" value="">
+           <input type="hidden" name="mode" value="venues">
+           <input type="hidden" name="date" value="">
+           <input type="hidden" name="time" value="">';
+$toBook = $hidden . '<input type="hidden" name="venue_id" value="0">
+           <input type="hidden" name="date" value="">';
+$toOpenPlay = $hidden . '<input type="hidden" name="skill" value="All">
+           <input type="hidden" name="venue_id" value="0">';
+$toAdmin = $hidden . '<input type="hidden" name="venue_id" value="0">';
+
+$sqlLogin = "SELECT * FROM ACCOUNTS WHERE email = '$loginemail' AND password = '$loginpassword'";
+$ansLogin = sqlsrv_query($connected, $sqlLogin);
+$user = sqlsrv_fetch_array($ansLogin);
+
+$is_logged_in = 0;
+$user_role = "guest";
+$account_id = 0;
+if ($user != null) {
+    $is_logged_in = 1;
+    $user_role = $user['role'];
+    $account_id = $user['ACCOUNT_ID'];
+}
+
+$display_name = "Player";
+$avatar_initial = "P";
+$nav_avatar_path = "";
+if ($user != null) {
+    $display_name = $user['username'];
+    $sqlNav = "SELECT first_name, last_name, avatar_path, UPPER(LEFT(first_name, 1)) AS initial
+               FROM PROFILES WHERE ACCOUNT_ID = '$account_id'";
+    $ansNav = sqlsrv_query($connected, $sqlNav);
+    $NAV = sqlsrv_fetch_array($ansNav);
+    if ($NAV != null) {
+        if ($NAV['first_name'] != "") {
+            $display_name = $NAV['first_name'] . " " . $NAV['last_name'];
+            $avatar_initial = $NAV['initial'];
+        }
+        if ($NAV['avatar_path'] != null) {
+            $nav_avatar_path = $NAV['avatar_path'];
+        }
+    }
+}
+
+$has_upcoming_notif = 0;
+if ($user_role == "player") {
+    $sqlNotif = "SELECT COUNT(BOOKING_ID) AS upcoming FROM COURT_BOOKINGS
+                 WHERE ACCOUNT_ID = '$account_id' AND status = 'Confirmed'
+                   AND booking_date >= CONVERT(VARCHAR(10), GETDATE(), 23)";
+    $ansNotif = sqlsrv_query($connected, $sqlNotif);
+    $NOTIF = sqlsrv_fetch_array($ansNotif);
+    if ($NOTIF['upcoming'] > 0) {
+        $has_upcoming_notif = 1;
+    }
+}
+
+$sqlToday = "SELECT CONVERT(VARCHAR(10), GETDATE(), 23) AS TODAY";
+$ansToday = sqlsrv_query($connected, $sqlToday);
+$TodayArray = sqlsrv_fetch_array($ansToday);
+$today_ymd = $TodayArray['TODAY'];
+
+$filter_skill = "All";
+$filter_venue = 0;
+if ($_POST) {
+    $filter_skill = $_POST['skill'];
+    $filter_venue = $_POST['venue_id'];
+}
+
+$keepFilters = '<input type="hidden" name="skill" value="' . $filter_skill . '">
+                <input type="hidden" name="venue_id" value="' . $filter_venue . '">';
+
+$alert_type = "";
+$alert_msg = "";
+
+if ($pageaction == "join") {
+    if ($user_role != "player") {
         header("Location: login.php");
         exit;
     }
 
-    $openplay_id = isset($_POST['openplay_id']) ? (int)$_POST['openplay_id'] : 0;
-    $slots_req = isset($_POST['slots_reserved']) ? (int)$_POST['slots_reserved'] : 1;
-    if ($slots_req < 1) {
-        $slots_req = 1;
+    $op_id = $_POST['openplay_id'];
+    $slots_req = $_POST['slots_reserved'];
+
+    $sql1 = "SELECT * FROM OPEN_PLAYS WHERE OPENPLAY_ID = '$op_id'";
+    $ans1 = sqlsrv_query($connected, $sql1);
+    $op_row = sqlsrv_fetch_array($ans1);
+
+    $sql2 = "SELECT SUM(slots_reserved) AS taken FROM OPEN_PLAY_ROSTER WHERE OPENPLAY_ID = '$op_id'";
+    $ans2 = sqlsrv_query($connected, $sql2);
+    $TakenArray = sqlsrv_fetch_array($ans2);
+    $taken_slots = $TakenArray['taken'];
+    if ($taken_slots == null) {
+        $taken_slots = 0;
     }
 
-    $res_op_chk = sqlsrv_query(
-        $connected,
-        "SELECT OP.*, V.venue_name,
-                ISNULL((SELECT SUM(R.slots_reserved) FROM OPEN_PLAY_ROSTER R WHERE R.OPENPLAY_ID = OP.OPENPLAY_ID), 0) AS taken_slots
-         FROM OPEN_PLAYS OP
-         JOIN VENUES V ON OP.VENUE_ID = V.VENUE_ID
-         WHERE OP.OPENPLAY_ID = $openplay_id"
-    );
-    $op_row = ($res_op_chk) ? sqlsrv_fetch_array($res_op_chk, SQLSRV_FETCH_ASSOC) : null;
+    $sql3 = "SELECT * FROM OPEN_PLAY_ROSTER WHERE OPENPLAY_ID = '$op_id' AND ACCOUNT_ID = '$account_id'";
+    $ans3 = sqlsrv_query($connected, $sql3);
+    $existing_row = sqlsrv_fetch_array($ans3);
 
-    if (!$op_row) {
-        $alert_type = 'danger';
-        $alert_msg = 'Open Play session not found.';
+    if ($op_row == null) {
+        $alert_type = "danger";
+        $alert_msg = "Open Play session not found.";
+    } else if ($slots_req < 1) {
+        $alert_type = "warning";
+        $alert_msg = "Choose at least 1 player slot.";
+    } else if ($slots_req > $op_row['max_slots'] - $taken_slots) {
+        $remaining = $op_row['max_slots'] - $taken_slots;
+        if ($remaining < 0) {
+            $remaining = 0;
+        }
+        $alert_type = "warning";
+        $alert_msg = "Only " . $remaining . " spot(s) left for this session.";
     } else {
-        $remaining = (int)$op_row['max_slots'] - (int)$op_row['taken_slots'];
-        if ($slots_req > $remaining) {
-            $alert_type = 'warning';
-            $alert_msg = "Only $remaining spot(s) remaining for " . htmlspecialchars($op_row['title']) . ".";
+        if ($existing_row != null) {
+            $rid = $existing_row['ROSTER_ID'];
+            $sql = "UPDATE OPEN_PLAY_ROSTER SET slots_reserved = slots_reserved + '$slots_req' WHERE ROSTER_ID = '$rid'";
         } else {
-            $res_existing = sqlsrv_query(
-                $connected,
-                "SELECT ROSTER_ID, slots_reserved
-                 FROM OPEN_PLAY_ROSTER
-                 WHERE OPENPLAY_ID = $openplay_id
-                   AND ACCOUNT_ID = $current_account_id"
-            );
-            $existing_spot = ($res_existing) ? sqlsrv_fetch_array($res_existing, SQLSRV_FETCH_ASSOC) : null;
-
-            if ($existing_spot) {
-                $rid = (int)$existing_spot['ROSTER_ID'];
-                $new_total = (int)$existing_spot['slots_reserved'] + $slots_req;
-                $sql_save = "UPDATE OPEN_PLAY_ROSTER
-                             SET slots_reserved = $new_total, date_joined = GETDATE()
-                             WHERE ROSTER_ID = $rid";
-            } else {
-                $sql_save = "INSERT INTO OPEN_PLAY_ROSTER (OPENPLAY_ID, ACCOUNT_ID, slots_reserved)
-                             VALUES ($openplay_id, $current_account_id, $slots_req)";
-            }
-
-            if (sqlsrv_query($connected, $sql_save)) {
-                $alert_type = 'success';
-                $alert_msg = "Reserved $slots_req spot(s) for " . htmlspecialchars($op_row['title']) . " at " . htmlspecialchars($op_row['venue_name']) . ".";
-            } else {
-                $alert_type = 'danger';
-                $alert_msg = "Could not join Open Play session.";
-            }
+            $sql = "INSERT INTO OPEN_PLAY_ROSTER (OPENPLAY_ID, ACCOUNT_ID, slots_reserved)
+                    VALUES ('$op_id', '$account_id', '$slots_req')";
+        }
+        $result = sqlsrv_query($connected, $sql);
+        if ($result) {
+            $alert_type = "success";
+            $alert_msg = "Reserved " . $slots_req . " player slot(s) for \"" . $op_row['title'] . "\"!";
+        } else {
+            die(print_r(sqlsrv_errors(), true));
         }
     }
 }
 
-// Handle Direct Leave Open Play Submission
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['leave_openplay'])) {
-    if (!$is_player) {
-        header("Location: login.php");
-        exit;
-    }
-
-    $openplay_id = isset($_POST['openplay_id']) ? (int)$_POST['openplay_id'] : 0;
-    $sql_leave = "DELETE FROM OPEN_PLAY_ROSTER WHERE OPENPLAY_ID = $openplay_id AND ACCOUNT_ID = $current_account_id";
-    if (sqlsrv_query($connected, $sql_leave)) {
-        $alert_type = 'info';
-        $alert_msg = 'You left the Open Play roster and your reserved spot(s) were released.';
-    } else {
-        $alert_type = 'danger';
-        $alert_msg = 'Could not remove your roster entry.';
-    }
-}
-
-// Fetch venues list for Venue categorization dropdown
-$all_venues = [];
-$res_vlist = sqlsrv_query($connected, "SELECT DISTINCT V.VENUE_ID, V.venue_name FROM VENUES V JOIN OPEN_PLAYS OP ON V.VENUE_ID = OP.VENUE_ID ORDER BY V.venue_name ASC");
-while ($res_vlist && $vr = sqlsrv_fetch_array($res_vlist, SQLSRV_FETCH_ASSOC)) {
-    $all_venues[] = $vr;
-}
-
-// Build filter conditions
-$conditions = [];
-if ($search !== '') {
-    $safe_search = str_replace("'", "''", $search);
-    $conditions[] = "(OP.title LIKE '%$safe_search%' OR V.venue_name LIKE '%$safe_search%' OR V.city LIKE '%$safe_search%' OR OP.skill_level LIKE '%$safe_search%')";
-}
-if ($skill_filter !== '') {
-    $safe_skill = str_replace("'", "''", $skill_filter);
-    $conditions[] = "OP.skill_level = '$safe_skill'";
-}
-if ($venue_filter > 0) {
-    $conditions[] = "OP.VENUE_ID = $venue_filter";
-}
-if ($date_filter === 'today') {
-    $conditions[] = "CAST(OP.play_date AS DATE) = CAST(GETDATE() AS DATE)";
-} elseif ($date_filter === 'week') {
-    $conditions[] = "CAST(OP.play_date AS DATE) BETWEEN CAST(GETDATE() AS DATE) AND DATEADD(day, 7, CAST(GETDATE() AS DATE))";
-} elseif ($date_filter === 'upcoming') {
-    $conditions[] = "CAST(OP.play_date AS DATE) >= CAST(GETDATE() AS DATE)";
-}
-
-$where_clause = (count($conditions) > 0) ? "WHERE " . implode(" AND ", $conditions) : "";
-
-// Fetch Open Play sessions
-$sessions = [];
-$sql_sessions = "SELECT OP.*, V.venue_name, V.city, V.photo_path
-                 FROM OPEN_PLAYS OP
-                 JOIN VENUES V ON OP.VENUE_ID = V.VENUE_ID
-                 $where_clause
-                 ORDER BY OP.play_date ASC, OP.start_time ASC";
-$res_sessions = sqlsrv_query($connected, $sql_sessions);
-while ($res_sessions && $row = sqlsrv_fetch_array($res_sessions, SQLSRV_FETCH_ASSOC)) {
-    $sessions[] = $row;
-}
-
-// Fetch Confirmed Roster Players mapped by OPENPLAY_ID
-$roster_map = [];
-$slots_taken_map = [];
-$my_slots_map = [];
-
-$sql_roster_all = "SELECT R.OPENPLAY_ID, R.ACCOUNT_ID, R.slots_reserved, P.first_name, P.last_name
-                   FROM OPEN_PLAY_ROSTER R
-                   LEFT JOIN PROFILES P ON R.ACCOUNT_ID = P.ACCOUNT_ID
-                   ORDER BY R.ROSTER_ID ASC";
-$res_roster_all = sqlsrv_query($connected, $sql_roster_all);
-while ($res_roster_all && $r = sqlsrv_fetch_array($res_roster_all, SQLSRV_FETCH_ASSOC)) {
-    $opid = (int)$r['OPENPLAY_ID'];
-    $aid = (int)$r['ACCOUNT_ID'];
-    $cnt = (int)$r['slots_reserved'];
-
-    if (!isset($slots_taken_map[$opid])) {
-        $slots_taken_map[$opid] = 0;
-    }
-    $slots_taken_map[$opid] += $cnt;
-
-    if ($aid === $current_account_id) {
-        if (!isset($my_slots_map[$opid])) {
-            $my_slots_map[$opid] = 0;
-        }
-        $my_slots_map[$opid] += $cnt;
-    }
-
-    $full_name = trim(($r['first_name'] ?? '') . ' ' . ($r['last_name'] ?? ''));
-    if ($full_name === '') {
-        $full_name = 'Player #' . $aid;
-    }
-
-    $roster_map[$opid][] = [
-        'name' => $full_name,
-        'slots' => $cnt,
-        'is_me' => ($aid === $current_account_id)
-    ];
-}
-
-function buildOpenPlayUrl($overrides = []) {
-    $params = [
-        'search' => isset($_GET['search']) ? trim($_GET['search']) : '',
-        'skill' => isset($_GET['skill']) ? trim($_GET['skill']) : '',
-        'venue_id' => isset($_GET['venue_id']) ? (int)$_GET['venue_id'] : 0,
-        'date_cat' => isset($_GET['date_cat']) ? trim($_GET['date_cat']) : '',
-    ];
-    foreach ($overrides as $k => $v) {
-        $params[$k] = $v;
-    }
-    $clean = [];
-    foreach ($params as $k => $v) {
-        if ($v !== '' && $v !== 0) {
-            $clean[$k] = $v;
+if ($pageaction == "leave") {
+    if ($user_role == "player") {
+        $op_id = $_POST['openplay_id'];
+        $sql = "DELETE FROM OPEN_PLAY_ROSTER WHERE OPENPLAY_ID = '$op_id' AND ACCOUNT_ID = '$account_id'";
+        $result = sqlsrv_query($connected, $sql);
+        if ($result) {
+            $alert_type = "info";
+            $alert_msg = "You left the Open Play roster.";
+        } else {
+            die(print_r(sqlsrv_errors(), true));
         }
     }
-    return 'open_play.php' . (count($clean) > 0 ? '?' . http_build_query($clean) : '');
 }
 
-$pagetitle = "Open Play Sessions | PickleBook";
-include 'header.php';
+$res_venues = sqlsrv_query($connected, "SELECT VENUE_ID, venue_name, city FROM VENUES ORDER BY venue_name ASC");
+
+$where = "WHERE play_date >= '$today_ymd'";
+if ($filter_skill != "" && $filter_skill != "All") {
+    $where = $where . " AND skill_level = '$filter_skill'";
+}
+if ($filter_venue > 0) {
+    $where = $where . " AND VENUE_ID = '$filter_venue'";
+}
+$sql_ops = "SELECT *,
+                   FORMAT(price, 'N2') AS price_text,
+                   FORMAT(CAST(play_date AS DATE), 'MMM dd, yyyy') AS pd_lbl,
+                   FORMAT(CAST(start_time AS DATETIME), 'h:mm tt') AS st_lbl,
+                   FORMAT(CAST(end_time AS DATETIME), 'h:mm tt') AS et_lbl
+            FROM OPEN_PLAYS $where
+            ORDER BY play_date ASC, start_time ASC";
+$res_ops = sqlsrv_query($connected, $sql_ops);
+if ($res_ops == false) {
+    die(print_r(sqlsrv_errors(), true));
+}
+$sqlCount = "SELECT COUNT(OPENPLAY_ID) AS session_count FROM OPEN_PLAYS $where";
+$ansCount = sqlsrv_query($connected, $sqlCount);
+$CountArray = sqlsrv_fetch_array($ansCount);
+$session_count = $CountArray['session_count'];
 ?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Open Play Sessions | PickleBook</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="picklebook.css">
+</head>
+<body>
+
+<nav class="navbar navbar-expand-lg site-navbar sticky-top">
+    <section class="container d-flex flex-wrap align-items-center justify-content-between gap-3">
+        <form class="pb-link-form" action="index.php" method="POST">
+            <?php echo $hidden; ?>
+            <button type="submit" class="navbar-brand d-inline-flex align-items-center m-0 pb-link-button">
+                <img src="images/picklebook-logo.jpg" alt="PickleBook" style="height: 38px; width: auto; border-radius: 6px;">
+            </button>
+        </form>
+
+        <ul class="nav nav-pill-group align-items-center mx-auto">
+            <li class="nav-item">
+                <form class="pb-link-form" action="index.php" method="POST">
+                    <?php echo $hidden; ?>
+                    <button type="submit" class="nav-link pb-link-button">Home</button>
+                </form>
+            </li>
+            <li class="nav-item">
+                <form class="pb-link-form" action="player_home.php" method="POST">
+                    <?php echo $toBrowse; ?>
+                    <button type="submit" class="nav-link pb-link-button">Browse venues</button>
+                </form>
+            </li>
+            <li class="nav-item">
+                <form class="pb-link-form" action="open_play.php" method="POST">
+                    <?php echo $toOpenPlay; ?>
+                    <button type="submit" class="nav-link pb-link-button active">Open play</button>
+                </form>
+            </li>
+
+            <?php if ($user_role == "player") { ?>
+                <li class="nav-item">
+                    <form class="pb-link-form" action="my_bookings.php" method="POST">
+                        <?php echo $hidden; ?>
+                        <button type="submit" class="nav-link pb-link-button">My bookings</button>
+                    </form>
+                </li>
+            <?php } else if ($user_role == "manager") { ?>
+                <li class="nav-item">
+                    <form class="pb-link-form" action="admin.php" method="POST">
+                        <?php echo $toAdmin; ?>
+                        <button type="submit" class="nav-link pb-link-button">Admin workspace</button>
+                    </form>
+                </li>
+            <?php } else { ?>
+                <li class="nav-item">
+                    <form class="pb-link-form" action="register.php" method="POST">
+                        <?php echo $hidden; ?>
+                        <input type="hidden" name="role" value="manager">
+                        <button type="submit" class="nav-link pb-link-button">For owners</button>
+                    </form>
+                </li>
+            <?php } ?>
+        </ul>
+
+        <section class="d-flex align-items-center gap-2">
+            <form class="pb-link-form" action="index.php" method="POST">
+                <?php echo $hidden; ?>
+                <button type="submit" class="btn-nav-circle pb-link-button" title="Public storefront" aria-label="Public storefront">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                        <line x1="8" y1="21" x2="16" y2="21"></line>
+                        <line x1="12" y1="17" x2="12" y2="21"></line>
+                    </svg>
+                </button>
+            </form>
+
+            <?php if ($is_logged_in == 1) { ?>
+                <?php if ($user_role == "manager") { ?>
+                    <form class="pb-link-form" action="admin.php" method="POST">
+                        <?php echo $toAdmin; ?>
+                        <button type="submit" class="btn-nav-circle position-relative pb-link-button" title="Manage schedule" aria-label="Notifications">
+                <?php } else { ?>
+                    <form class="pb-link-form" action="my_bookings.php" method="POST">
+                        <?php echo $hidden; ?>
+                        <button type="submit" class="btn-nav-circle position-relative pb-link-button" title="Upcoming bookings" aria-label="Notifications">
+                <?php } ?>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                        </svg>
+                        <?php if ($has_upcoming_notif == 1) { ?>
+                            <span class="position-absolute top-0 end-0 translate-middle p-1 rounded-circle" style="background-color: #DD2E28;" aria-hidden="true"></span>
+                        <?php } ?>
+                    </button>
+                </form>
+
+                <section class="dropdown">
+                    <button type="button"
+                            class="btn-nav-circle border-0 overflow-hidden p-0"
+                            data-bs-toggle="dropdown"
+                            aria-expanded="false"
+                            aria-label="Account menu"
+                            style="background-color: #DD2E28; color: #FFFFFF; font-weight: 700; font-size: 0.9rem;">
+                        <?php if ($nav_avatar_path != "") { ?>
+                            <img src="<?php echo $nav_avatar_path; ?>" alt="<?php echo $display_name; ?>" style="width: 100%; height: 100%; object-fit: cover;">
+                        <?php } else { ?>
+                            <span><?php echo $avatar_initial; ?></span>
+                        <?php } ?>
+                    </button>
+
+                    <ul class="dropdown-menu dropdown-menu-end dropdown-menu-pb mt-2">
+                        <li class="px-3 py-2">
+                            <strong class="d-block text-light small"><?php echo $display_name; ?></strong>
+                            <span class="small" style="color: #8A847C;"><?php if ($user_role == "manager") { echo "Venue Manager"; } else { echo "Player Account"; } ?></span>
+                        </li>
+                        <li><hr class="dropdown-divider" style="border-color: #363331;"></li>
+                        <li>
+                            <form class="pb-link-form" action="profile.php" method="POST">
+                                <?php echo $hidden; ?>
+                                <button type="submit" class="dropdown-item">My Profile</button>
+                            </form>
+                        </li>
+                        <?php if ($user_role == "manager") { ?>
+                            <li>
+                                <form class="pb-link-form" action="admin.php" method="POST">
+                                    <?php echo $toAdmin; ?>
+                                    <button type="submit" class="dropdown-item">Admin Workspace</button>
+                                </form>
+                            </li>
+                        <?php } else { ?>
+                            <li>
+                                <form class="pb-link-form" action="my_bookings.php" method="POST">
+                                    <?php echo $hidden; ?>
+                                    <button type="submit" class="dropdown-item">My Bookings</button>
+                                </form>
+                            </li>
+                            <li>
+                                <form class="pb-link-form" action="open_play.php" method="POST">
+                                    <?php echo $toOpenPlay; ?>
+                                    <button type="submit" class="dropdown-item active">Open Play</button>
+                                </form>
+                            </li>
+                        <?php } ?>
+                        <li><hr class="dropdown-divider" style="border-color: #363331;"></li>
+                        <li>
+                            <a class="dropdown-item text-danger fw-semibold" href="logout.php">Sign Out</a>
+                        </li>
+                    </ul>
+                </section>
+            <?php } else { ?>
+                <a href="login.php" class="pb-btn-ghost-pill py-2 px-3">Sign in</a>
+                <a href="register.php" class="btn btn-picklebook py-2 px-3">Get started</a>
+            <?php } ?>
+        </section>
+    </section>
+</nav>
+
+<main></main>
 
 <style>
-.pb-op-card {
-    background-color: #242221 !important;
-    border: 1px solid #363331 !important;
-    border-radius: 20px;
-    padding: 24px;
-    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.pb-op-card:hover {
-    transform: translateY(-2px);
-    border-color: #4D4845 !important;
-    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.3);
-}
-
-.pb-op-roster-box {
-    background-color: #1B1918 !important;
-    border: 1px solid #322F2D !important;
-    border-radius: 14px;
-    padding: 16px 18px;
+.pb-op-filter-bar {
+    background-color: #242221;
+    border: 1px solid #363331;
+    border-radius: 18px;
+    padding: 16px 20px;
 }
 
 .pb-op-select {
-    background-color: #181615 !important;
-    border: 1px solid #3A3735 !important;
-    border-radius: 12px !important;
-    color: #F4F2EC !important;
-    font-size: 0.88rem;
+    background-color: #181615;
+    border: 1px solid #3A3734;
+    border-radius: 12px;
+    color: #F4F2EC;
+    font-size: 0.9rem;
     font-weight: 600;
     padding: 10px 14px;
     color-scheme: dark;
 }
 
 .pb-op-select:focus {
-    border-color: #DD2E28 !important;
-    box-shadow: none !important;
+    border-color: #DD2E28;
+    outline: none;
 }
 
-.pb-op-select option {
-    background-color: #211F1E;
+.pb-op-card {
+    background-color: #242221;
+    border: 1px solid #363331;
+    border-radius: 22px;
+    overflow: hidden;
+    transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.pb-op-card:hover {
+    border-color: #4B4744;
+}
+
+.pb-op-media {
+    position: relative;
+    height: 195px;
+    background-color: #181615;
+    overflow: hidden;
+    border-bottom: 1px solid #33302E;
+}
+
+.pb-op-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.pb-op-media-overlay {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(18, 16, 15, 0.35) 0%, rgba(18, 16, 15, 0.1) 45%, rgba(24, 22, 21, 0.85) 100%);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+.pb-op-skill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    background-color: rgba(24, 22, 21, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
     color: #F4F2EC;
+    border-radius: 999px;
+    padding: 5px 13px;
+    font-size: 0.76rem;
+    font-weight: 700;
 }
 
-.pb-player-chip {
+.pb-op-price-badge {
+    display: inline-flex;
+    align-items: center;
+    background-color: rgba(24, 22, 21, 0.9);
+    border: 1px solid rgba(221, 46, 40, 0.55);
+    color: #FF8A85;
+    border-radius: 999px;
+    padding: 5px 13px;
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+
+.pb-op-roster-box {
+    background-color: #1B1918;
+    border: 1px solid #322F2D;
+    border-radius: 14px;
+    padding: 14px 16px;
+}
+
+.pb-roster-chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 11px;
-    border-radius: 999px;
-    background-color: #262422;
-    border: 1px solid #3A3735;
+    background-color: #272423;
+    border: 1px solid #3A3734;
     color: #E6E2D8;
-    font-size: 0.78rem;
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 0.76rem;
     font-weight: 600;
-}
-
-.pb-player-chip.me {
-    background-color: rgba(221, 46, 40, 0.16);
-    border-color: rgba(221, 46, 40, 0.45);
-    color: #FF8A85;
-}
-
-.pb-btn-leave {
-    background-color: rgba(221, 46, 40, 0.14);
-    border: 1px solid rgba(221, 46, 40, 0.45);
-    color: #FF8A85;
-    border-radius: 12px;
-    font-weight: 700;
-    font-size: 0.88rem;
-    transition: all 0.2s ease;
-}
-
-.pb-btn-leave:hover {
-    background-color: #DD2E28;
-    color: #FFFFFF;
 }
 </style>
 
@@ -279,243 +471,325 @@ include 'header.php';
     <section class="container">
         <header class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-4">
             <article>
-                <span class="pb-eyebrow mb-2">COMMUNITY QUEUE</span>
+                <span class="pb-eyebrow mb-2">COMMUNITY ROTATIONS</span>
                 <h1 class="display-5 fw-bold mb-2">Open Play Sessions</h1>
                 <p class="pb-subcopy mb-0">
-                    Filter sessions by venue or date, inspect live player rosters, and join or leave paddle rotations.
+                    Drop into skill-matched paddle stacks across registered Cavite pickleball clubs.
                 </p>
             </article>
-
-            <a href="<?php echo $is_player ? 'my_bookings.php' : 'player_home.php'; ?>" class="pb-btn-ghost-pill">
-                <span><?php echo $is_player ? 'View My bookings' : 'Browse courts'; ?></span>
-                <span aria-hidden="true">&rarr;</span>
-            </a>
+            <span class="pb-count-pill"><?php echo $session_count; ?> session<?php if ($session_count != 1) { echo "s"; } ?> available</span>
         </header>
 
-        <!-- Search, Venue, Date & Skill Categorization Console -->
-        <form method="GET" action="open_play.php" class="pb-dir-console">
-            <input type="hidden" name="skill" value="<?php echo htmlspecialchars($skill_filter); ?>">
-
-            <section class="row g-2 mb-3">
-                <article class="col-12 col-lg-5">
-                    <section class="pb-dir-searchbar h-100">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8A847C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <circle cx="11" cy="11" r="8"></circle>
-                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                        </svg>
-                        <input type="text" name="search" placeholder="Search session title or city" value="<?php echo htmlspecialchars($search); ?>">
-                    </section>
-                </article>
-
-                <article class="col-12 col-sm-6 col-lg-3">
-                    <select name="venue_id" class="form-select pb-op-select h-100" onchange="this.form.submit()" aria-label="Filter by Venue">
-                        <option value="0">All Venues</option>
-                        <?php foreach ($all_venues as $vn): ?>
-                            <option value="<?php echo (int)$vn['VENUE_ID']; ?>" <?php echo ($venue_filter === (int)$vn['VENUE_ID']) ? 'selected' : ''; ?>>
-                                <?php echo htmlspecialchars($vn['venue_name']); ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </article>
-
-                <article class="col-12 col-sm-6 col-lg-2">
-                    <select name="date_cat" class="form-select pb-op-select h-100" onchange="this.form.submit()" aria-label="Categorize by Date">
-                        <option value="" <?php echo ($date_filter === '') ? 'selected' : ''; ?>>All Dates</option>
-                        <option value="today" <?php echo ($date_filter === 'today') ? 'selected' : ''; ?>>Today</option>
-                        <option value="week" <?php echo ($date_filter === 'week') ? 'selected' : ''; ?>>Next 7 Days</option>
-                        <option value="upcoming" <?php echo ($date_filter === 'upcoming') ? 'selected' : ''; ?>>Upcoming Only</option>
-                    </select>
-                </article>
-
-                <article class="col-12 col-lg-2">
-                    <button type="submit" class="btn btn-picklebook w-100 h-100 py-2">Filter</button>
-                </article>
-            </section>
-
-            <footer class="d-flex flex-wrap justify-content-between align-items-center gap-3 pt-1" style="background: transparent;">
-                <nav class="d-flex flex-wrap align-items-center gap-2" aria-label="Skill level filters">
+        <form method="POST" action="open_play.php" class="pb-op-filter-bar row g-2 align-items-center">
+            <?php echo $hidden; ?>
+            <article class="col-12 col-md-5">
+                <select name="venue_id" class="pb-op-select w-100" aria-label="Filter by Venue">
+                    <option value="0">All Venues</option>
                     <?php
-                    $skills = ['All Levels', 'Beginner', 'Intermediate', 'Advanced'];
-                    foreach ($skills as $sk):
-                        $is_active = ($skill_filter === $sk);
-                        $next_sk = $is_active ? '' : $sk;
+                    while ($v = sqlsrv_fetch_array($res_venues)) {
+                        $selected = "";
+                        if ($filter_venue == $v['VENUE_ID']) {
+                            $selected = "selected";
+                        }
+                        echo '<option value="' . $v['VENUE_ID'] . '" ' . $selected . '>' . $v['venue_name'] . ' (' . $v['city'] . ')</option>';
+                    }
                     ?>
-                        <a href="<?php echo buildOpenPlayUrl(['skill' => $next_sk]); ?>" class="pb-dir-pill <?php echo $is_active ? 'active' : ''; ?>">
-                            <?php if ($is_active): ?>
-                                <span class="pb-pill-check">&#10003;</span>
-                            <?php endif; ?>
-                            <span class="pb-pill-badge-icon">&#9679;</span>
-                            <span><?php echo htmlspecialchars($sk); ?></span>
-                        </a>
-                    <?php endforeach; ?>
-
-                    <?php if ($search !== '' || $skill_filter !== '' || $venue_filter > 0 || $date_filter !== ''): ?>
-                        <a href="open_play.php" class="small text-decoration-none ms-2" style="color: #FF8A85;">Reset all</a>
-                    <?php endif; ?>
-                </nav>
-
-                <span class="small fw-medium" style="color: #9D978E;">
-                    <?php echo count($sessions) . (count($sessions) === 1 ? ' session' : ' sessions'); ?>
-                </span>
-            </footer>
+                </select>
+            </article>
+            <article class="col-12 col-md-4">
+                <select name="skill" class="pb-op-select w-100" aria-label="Filter by Skill Level">
+                    <?php
+                    $skillValues = array('All', 'All Levels', 'Beginner', 'Intermediate', 'Advanced');
+                    $skillLabels = array('All Skill Levels', 'All Levels', 'Beginner', 'Intermediate', 'Advanced');
+                    $i = 0;
+                    while ($i < 5) {
+                        $selected = "";
+                        if ($filter_skill == $skillValues[$i]) {
+                            $selected = "selected";
+                        }
+                        echo '<option value="' . $skillValues[$i] . '" ' . $selected . '>' . $skillLabels[$i] . '</option>';
+                        $i = $i + 1;
+                    }
+                    ?>
+                </select>
+            </article>
+            <article class="col-12 col-md-3 d-flex gap-2">
+                <button type="submit" class="btn btn-picklebook w-100 py-2">Filter</button>
+                <?php if ($filter_venue > 0 || ($filter_skill != "" && $filter_skill != "All")) { ?>
+                    <button type="submit" formaction="open_play.php" name="skill" value="All" class="pb-btn-ghost-pill d-inline-flex align-items-center pb-link-button" onclick="this.form.venue_id.value = '0';">Reset</button>
+                <?php } ?>
+            </article>
         </form>
     </section>
 </section>
 
 <section class="pb-dark-band">
     <section class="container">
-        <?php if ($alert_msg !== ''): ?>
-            <section class="alert alert-<?php echo $alert_type; ?> d-flex flex-wrap justify-content-between align-items-center gap-3 rounded-4 mb-4" role="alert">
-                <span><?php echo $alert_msg; ?></span>
-                <?php if ($alert_type === 'success'): ?>
-                    <a href="my_bookings.php" class="btn btn-sm btn-picklebook">View My bookings</a>
-                <?php endif; ?>
+        <?php if ($alert_msg != "") { ?>
+            <section class="alert alert-<?php echo $alert_type; ?> rounded-4 mb-4" role="alert">
+                <?php echo $alert_msg; ?>
             </section>
-        <?php endif; ?>
+        <?php } ?>
 
-        <?php if (count($sessions) > 0): ?>
+        <?php if ($session_count > 0) { ?>
             <section class="row g-4">
-                <?php foreach ($sessions as $op):
-                    $opid = (int)$op['OPENPLAY_ID'];
-                    $max_slots = (int)$op['max_slots'];
-                    $taken = isset($slots_taken_map[$opid]) ? $slots_taken_map[$opid] : 0;
-                    $remaining = max(0, $max_slots - $taken);
-                    $my_spots = isset($my_slots_map[$opid]) ? $my_slots_map[$opid] : 0;
-                    $roster_list = isset($roster_map[$opid]) ? $roster_map[$opid] : [];
+                <?php
+                while ($op = sqlsrv_fetch_array($res_ops)) {
+                    $op_id = $op['OPENPLAY_ID'];
+                    $opvenue = $op['VENUE_ID'];
+                    $time_lbl = $op['st_lbl'] . ' – ' . $op['et_lbl'];
 
-                    $raw_date = $op['play_date'];
-                    $date_str = ($raw_date instanceof DateTime)
-                        ? $raw_date->format('M d, Y')
-                        : date('M d, Y', strtotime((string)$raw_date));
+                    $sqlVenue = "SELECT * FROM VENUES WHERE VENUE_ID = '$opvenue'";
+                    $ansVenue = sqlsrv_query($connected, $sqlVenue);
+                    $VENUE = sqlsrv_fetch_array($ansVenue);
+                    $venue_img = "images/pickle-yard.jpg";
+                    if ($VENUE['photo_path'] != null && $VENUE['photo_path'] != "") {
+                        $venue_img = $VENUE['photo_path'];
+                    }
 
-                    $raw_st = $op['start_time'];
-                    $st_24 = ($raw_st instanceof DateTime) ? $raw_st->format('H:i:s') : substr((string)$raw_st, 0, 8);
-                    $st_label = date('g:i A', strtotime($st_24));
+                    $sqlTaken = "SELECT SUM(slots_reserved) AS taken FROM OPEN_PLAY_ROSTER WHERE OPENPLAY_ID = '$op_id'";
+                    $ansTaken = sqlsrv_query($connected, $sqlTaken);
+                    $TAKEN = sqlsrv_fetch_array($ansTaken);
+                    $taken_slots = $TAKEN['taken'];
+                    if ($taken_slots == null) {
+                        $taken_slots = 0;
+                    }
+                    $sqlMine = "SELECT SUM(slots_reserved) AS mine FROM OPEN_PLAY_ROSTER
+                                WHERE OPENPLAY_ID = '$op_id' AND ACCOUNT_ID = '$account_id'";
+                    $ansMine = sqlsrv_query($connected, $sqlMine);
+                    $MINE = sqlsrv_fetch_array($ansMine);
+                    $my_slots = $MINE['mine'];
+                    if ($my_slots == null) {
+                        $my_slots = 0;
+                    }
 
-                    $raw_et = $op['end_time'];
-                    $et_24 = ($raw_et instanceof DateTime) ? $raw_et->format('H:i:s') : substr((string)$raw_et, 0, 8);
-                    $et_label = date('g:i A', strtotime($et_24));
-
-                    $price = (float)$op['price'];
-                    $max_selectable = min(4, $remaining);
+                    $max_slots = $op['max_slots'];
+                    $left_slots = $max_slots - $taken_slots;
+                    if ($left_slots < 0) {
+                        $left_slots = 0;
+                    }
                 ?>
                     <article class="col-12 col-lg-6">
                         <section class="pb-op-card h-100 d-flex flex-column">
-                            <header class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-                                <nav class="d-flex flex-wrap align-items-center gap-2">
-                                    <span class="pb-surface-pill">
-                                        <span class="pb-media-dot"></span>
-                                        <span><?php echo htmlspecialchars($op['skill_level']); ?></span>
-                                    </span>
-
-                                    <?php if ($my_spots > 0): ?>
-                                        <span class="badge rounded-pill" style="background-color: rgba(34, 197, 94, 0.16); color: #4ADE80; border: 1px solid rgba(34, 197, 94, 0.35);">
-                                            You reserved <?php echo $my_spots; ?> spot<?php echo $my_spots === 1 ? '' : 's'; ?>
+                            <figure class="pb-op-media m-0">
+                                <img src="<?php echo $venue_img; ?>" alt="<?php echo $VENUE['venue_name']; ?>">
+                                <section class="pb-op-media-overlay">
+                                    <header class="d-flex justify-content-between align-items-center gap-2">
+                                        <span class="pb-op-skill-badge">
+                                            <span style="width: 8px; height: 8px; border-radius: 50%; background-color: #DD2E28; display: inline-block;"></span>
+                                            <span><?php echo $op['skill_level']; ?></span>
                                         </span>
-                                    <?php endif; ?>
-                                </nav>
+                                        <span class="pb-op-price-badge">
+                                            &#8369;<?php echo $op['price_text']; ?> / player
+                                        </span>
+                                    </header>
 
-                                <span class="pb-count-pill">
-                                    &#8369;<?php echo number_format($price, 2); ?> / player
-                                </span>
-                            </header>
-
-                            <h3 class="h4 fw-bold text-light mb-1"><?php echo htmlspecialchars($op['title']); ?></h3>
-
-                            <p class="pb-venue-loc mb-3">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#DD2E28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-                                    <circle cx="12" cy="10" r="3"></circle>
-                                </svg>
-                                <span><?php echo htmlspecialchars($op['venue_name']); ?> &bull; <?php echo htmlspecialchars($op['city']); ?></span>
-                            </p>
-
-                            <p class="small fw-semibold mb-3 d-flex flex-wrap align-items-center gap-2" style="color: #D8D3C8;">
-                                <span>Date: <?php echo htmlspecialchars($date_str); ?></span>
-                                <span style="color: #6B655E;">&bull;</span>
-                                <span><?php echo $st_label . ' – ' . $et_label; ?></span>
-                                <span style="color: #6B655E;">&bull;</span>
-                                <span style="color: <?php echo ($remaining > 0) ? '#4ADE80' : '#FF7B76'; ?>;">
-                                    Spots: <?php echo $taken . ' / ' . $max_slots; ?>
-                                </span>
-                            </p>
-
-                            <!-- Confirmed Player Roster -->
-                            <section class="pb-op-roster-box mb-4 flex-grow-1">
-                                <header class="d-flex justify-content-between align-items-center mb-2">
-                                    <h4 class="small fw-bold text-light mb-0" style="font-family: 'Inter', Arial, sans-serif;">Confirmed Player Roster</h4>
-                                    <span class="small" style="color: #8A847C;"><?php echo $remaining; ?> left</span>
-                                </header>
-
-                                <?php if (count($roster_list) > 0): ?>
-                                    <nav class="d-flex flex-wrap gap-2 mt-2">
-                                        <?php foreach ($roster_list as $p_item): ?>
-                                            <span class="pb-player-chip <?php echo $p_item['is_me'] ? 'me' : ''; ?>">
-                                                <span><?php echo htmlspecialchars($p_item['name']); ?></span>
-                                                <?php if ($p_item['slots'] > 1): ?>
-                                                    <span style="opacity: 0.8;">(+<?php echo $p_item['slots'] - 1; ?>)</span>
-                                                <?php endif; ?>
-                                            </span>
-                                        <?php endforeach; ?>
-                                    </nav>
-                                <?php else: ?>
-                                    <p class="small mb-0" style="color: #8A847C;">
-                                        No players on the roster yet. Be the first to join!
+                                    <p class="small fw-semibold text-light mb-0">
+                                        <?php echo $VENUE['venue_name']; ?> &bull; <?php echo $VENUE['city']; ?>
                                     </p>
-                                <?php endif; ?>
-                            </section>
+                                </section>
+                            </figure>
 
-                            <!-- Join / Leave Actions Footer -->
-                            <footer class="mt-auto d-flex flex-column gap-2" style="background: transparent;">
-                                <?php if ($is_player): ?>
-                                    <?php if ($remaining > 0): ?>
-                                        <form method="POST" action="open_play.php" class="row g-2 align-items-center" onsubmit="return confirm('Join <?php echo htmlspecialchars($op['title'], ENT_QUOTES); ?>?');">
-                                            <input type="hidden" name="openplay_id" value="<?php echo $opid; ?>">
+                            <section class="p-4 d-flex flex-column flex-grow-1">
+                                <h2 class="h4 fw-bold text-light mb-2"><?php echo $op['title']; ?></h2>
 
-                                            <article class="col-5 col-sm-4">
-                                                <select name="slots_reserved" class="form-select pb-op-select" aria-label="Number of players">
-                                                    <?php for ($s = 1; $s <= $max_selectable; $s++): ?>
-                                                        <option value="<?php echo $s; ?>"><?php echo $s; ?> Player(s)</option>
-                                                    <?php endfor; ?>
-                                                </select>
-                                            </article>
+                                <p class="small mb-3" style="color: #C9C3B8;">
+                                    <strong>Date:</strong> <?php echo $op['pd_lbl']; ?>
+                                    &nbsp;&bull;&nbsp;
+                                    <strong><?php echo $time_lbl; ?></strong>
+                                    &nbsp;&bull;&nbsp;
+                                    <strong style="color: <?php if ($left_slots > 0) { echo "#4ADE80"; } else { echo "#FF8A85"; } ?>;">
+                                        Spots: <?php echo $taken_slots . ' / ' . $max_slots; ?>
+                                    </strong>
+                                </p>
 
-                                            <article class="col-7 col-sm-8">
-                                                <button type="submit" name="join_openplay" class="btn btn-picklebook w-100 py-2">
-                                                    <?php echo ($my_spots > 0) ? 'Add More Spots' : 'Join Open Play'; ?>
+                                <section class="pb-op-roster-box mb-4">
+                                    <header class="d-flex justify-content-between align-items-center mb-2">
+                                        <strong class="small text-light">Confirmed Player Roster</strong>
+                                        <span class="small" style="color: #ACA69C;"><?php echo $left_slots; ?> left</span>
+                                    </header>
+
+                                    <?php
+                                    $sqlRoster = "SELECT * FROM OPEN_PLAY_ROSTER WHERE OPENPLAY_ID = '$op_id' ORDER BY ROSTER_ID ASC";
+                                    $ansRoster = sqlsrv_query($connected, $sqlRoster);
+                                    $rostercount = 0;
+                                    while ($R = sqlsrv_fetch_array($ansRoster)) {
+                                        if ($rostercount == 0) {
+                                            echo '<section class="d-flex flex-wrap gap-2">';
+                                        }
+                                        $rostercount = $rostercount + 1;
+                                        $rid_account = $R['ACCOUNT_ID'];
+
+                                        $sqlName = "SELECT P.first_name, P.last_name, A.email,
+                                                           LEFT(A.email, CHARINDEX('@', A.email + '@') - 1) AS email_name
+                                                    FROM ACCOUNTS A LEFT JOIN PROFILES P ON A.ACCOUNT_ID = P.ACCOUNT_ID
+                                                    WHERE A.ACCOUNT_ID = '$rid_account'";
+                                        $ansName = sqlsrv_query($connected, $sqlName);
+                                        $NAME = sqlsrv_fetch_array($ansName);
+                                        $pname = $NAME['first_name'] . " " . $NAME['last_name'];
+                                        if ($NAME['first_name'] == "" && $NAME['last_name'] == "") {
+                                            $pname = $NAME['email_name'];
+                                        }
+
+                                        $chipStyle = "";
+                                        if ($rid_account == $account_id) {
+                                            $chipStyle = "border-color: rgba(74, 222, 128, 0.5); color: #4ADE80;";
+                                        }
+                                        $slotsText = "";
+                                        if ($R['slots_reserved'] > 1) {
+                                            $slotsText = " (" . $R['slots_reserved'] . ")";
+                                        }
+                                        echo '<span class="pb-roster-chip" style="' . $chipStyle . '">' . $pname . $slotsText . '</span>';
+                                    }
+                                    if ($rostercount > 0) {
+                                        echo '</section>';
+                                    } else {
+                                        echo '<p class="small mb-0" style="color: #9D978E;">No players on the roster yet. Be the first to join!</p>';
+                                    }
+                                    ?>
+                                </section>
+
+                                <section class="mt-auto">
+                                    <?php if ($user_role == "player") { ?>
+                                        <?php if ($left_slots > 0) { ?>
+                                            <form method="POST" action="open_play.php" class="row g-2 align-items-center">
+                                                <?php echo $hidden; ?>
+                                                <?php echo $keepFilters; ?>
+                                                <input type="hidden" name="pageaction" value="join">
+                                                <input type="hidden" name="openplay_id" value="<?php echo $op_id; ?>">
+                                                <article class="col-5">
+                                                    <select name="slots_reserved" class="pb-op-select w-100" aria-label="Number of Players">
+                                                        <?php
+                                                        $s = 1;
+                                                        while ($s <= 4 && $s <= $left_slots) {
+                                                            echo '<option value="' . $s . '">' . $s . ' Player(s)</option>';
+                                                            $s = $s + 1;
+                                                        }
+                                                        ?>
+                                                    </select>
+                                                </article>
+                                                <article class="col-7">
+                                                    <button type="submit" class="btn btn-picklebook w-100 py-2">
+                                                        <?php if ($my_slots > 0) { echo "Add More Spots"; } else { echo "Join Open Play"; } ?>
+                                                    </button>
+                                                </article>
+                                            </form>
+                                        <?php } else { ?>
+                                            <button type="button" class="btn btn-secondary w-100 py-2 rounded-pill" disabled>Session Full</button>
+                                        <?php } ?>
+
+                                        <?php if ($my_slots > 0) { ?>
+                                            <form method="POST" action="open_play.php" class="mt-2 text-end" onsubmit="return confirm('Leave this Open Play roster?');">
+                                                <?php echo $hidden; ?>
+                                                <?php echo $keepFilters; ?>
+                                                <input type="hidden" name="pageaction" value="leave">
+                                                <input type="hidden" name="openplay_id" value="<?php echo $op_id; ?>">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill px-3">
+                                                    Leave Session (<?php echo $my_slots; ?> spot<?php if ($my_slots != 1) { echo "s"; } ?>)
                                                 </button>
-                                            </article>
-                                        </form>
-                                    <?php else: ?>
-                                        <button type="button" class="btn w-100 py-2" disabled style="background-color: #2A2726; border: 1px solid #3D3A37; color: #8A847C; border-radius: 12px; font-weight: 600;">
-                                            Session Full
-                                        </button>
-                                    <?php endif; ?>
-
-                                    <?php if ($my_spots > 0): ?>
-                                        <form method="POST" action="open_play.php" onsubmit="return confirm('Leave this Open Play session and release your <?php echo $my_spots; ?> spot(s)?');">
-                                            <input type="hidden" name="openplay_id" value="<?php echo $opid; ?>">
-                                            <button type="submit" name="leave_openplay" class="btn pb-btn-leave w-100 py-2">
-                                                Leave Open Play (Release <?php echo $my_spots; ?> spot<?php echo $my_spots === 1 ? '' : 's'; ?>)
+                                            </form>
+                                        <?php } ?>
+                                    <?php } else if ($user_role == "manager") { ?>
+                                        <form class="pb-link-form" action="admin.php" method="POST">
+                                            <?php echo $hidden; ?>
+                                            <input type="hidden" name="venue_id" value="<?php echo $opvenue; ?>">
+                                            <button type="submit" class="pb-btn-ghost-pill w-100 text-center d-block pb-link-button">
+                                                Manage in Admin Workspace
                                             </button>
                                         </form>
-                                    <?php endif; ?>
-                                <?php else: ?>
-                                    <a href="login.php" class="btn btn-picklebook w-100 py-2">Sign in to Join Open Play</a>
-                                <?php endif; ?>
-                            </footer>
+                                    <?php } else { ?>
+                                        <a href="login.php" class="btn btn-picklebook w-100 py-2">Sign In as Player to Join</a>
+                                    <?php } ?>
+                                </section>
+                            </section>
                         </section>
                     </article>
-                <?php endforeach; ?>
+                <?php } ?>
             </section>
-        <?php else: ?>
-            <section class="pb-feature-card text-center py-5">
-                <h3 class="h5 fw-bold mb-2">No Open Play sessions found</h3>
-                <p class="pb-subcopy small mb-3">Try clearing your venue, date, or skill filters.</p>
-                <a href="open_play.php" class="btn btn-picklebook">Reset filters</a>
+        <?php } else { ?>
+            <section class="pb-op-card p-5 text-center">
+                <h2 class="h4 fw-bold text-light mb-2">No upcoming Open Play sessions found</h2>
+                <p class="pb-subcopy small mb-3">Try clearing your filters or check back once venue managers post new rotations.</p>
+                <form class="pb-link-form" action="player_home.php" method="POST">
+                    <?php echo $toBrowse; ?>
+                    <button type="submit" class="btn btn-picklebook px-4">Browse Private Courts</button>
+                </form>
             </section>
-        <?php endif; ?>
+        <?php } ?>
     </section>
 </section>
 
-<?php include 'footer.php'; ?>
+</main>
+
+    <footer class="pt-5 pb-4 mt-0">
+        <section class="container">
+            <section class="row g-4 pb-5">
+                <article class="col-12 col-lg-5">
+                    <img src="images/picklebook-logo.jpg" alt="PickleBook" height="40" class="mb-3">
+                    <p class="pb-eyebrow d-block mb-2">FIND. BOOK. PLAY.</p>
+                    <p class="small mb-0" style="color: #9D978E; max-width: 340px; line-height: 1.65;">
+                        Find and book pickleball courts with less back-and-forth, while venue teams keep schedules, open plays, and storefronts together.
+                    </p>
+                </article>
+
+                <article class="col-6 col-md-4 col-lg-2">
+                    <h4 class="pb-footer-heading">For players</h4>
+                    <a href="index.php#venues" class="pb-footer-link">Browse venues</a>
+                    <a href="index.php#openplay" class="pb-footer-link">Open play</a>
+                    <a href="register.php?role=player" class="pb-footer-link">Create account</a>
+                    <a href="login.php" class="pb-footer-link">Sign in</a>
+                </article>
+
+                <article class="col-6 col-md-4 col-lg-2">
+                    <h4 class="pb-footer-heading">For venue teams</h4>
+                    <a href="index.php#owners" class="pb-footer-link">Why PickleBook</a>
+                    <a href="register.php?role=manager" class="pb-footer-link">List your venue</a>
+                    <a href="login.php" class="pb-footer-link">Owner sign in</a>
+                </article>
+
+                <article class="col-12 col-md-4 col-lg-3">
+                    <h4 class="pb-footer-heading">Connect with us</h4>
+                    <a href="index.php#faq" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path>
+                        </svg>
+                        Facebook
+                    </a>
+                    <a href="index.php#faq" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
+                            <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
+                            <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+                        </svg>
+                        Instagram
+                    </a>
+                    <a href="index.php#faq" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"></path>
+                        </svg>
+                        TikTok
+                    </a>
+                    <a href="mailto:hello@picklebook.ph" class="pb-footer-link">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
+                            <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                            <polyline points="22,6 12,13 2,6"></polyline>
+                        </svg>
+                        hello@picklebook.ph
+                    </a>
+                </article>
+            </section>
+
+            <section class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-4" style="border-top: 1px solid #33302E;">
+                <p class="small mb-0" style="color: #7D7870;">&copy; 2026 PickleBook PH. All rights reserved.</p>
+                <nav class="d-flex gap-3">
+                    <a href="index.php#faq" class="pb-footer-link mb-0">Terms</a>
+                    <a href="index.php#faq" class="pb-footer-link mb-0">Privacy</a>
+                    <a href="index.php#faq" class="pb-footer-link mb-0">Court Guidelines</a>
+                </nav>
+            </section>
+        </section>
+    </footer>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
