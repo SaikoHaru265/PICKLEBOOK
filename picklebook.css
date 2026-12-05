@@ -422,7 +422,7 @@ button.btn-outline-dark:hover,
     border-bottom: 1px solid #312E2C;
 }
 
-/* Venyu-Inspired Browse Venues Directory Header & Search Console */
+
 .pb-dir-header {
     background-color: #242221;
     color: #F4F2EC;
@@ -620,7 +620,7 @@ button.btn-outline-dark:hover,
     border-radius: 999px;
 }
 
-/* Polished Venyu-Style Venue & Open Play Cards */
+
 .pb-venue-card {
     background-color: #282625;
     border: 1px solid #383533;
@@ -852,7 +852,7 @@ button.btn-outline-dark:hover,
     color: #FFFFFF;
 }
 
-/* Venyu 4-Column Feature & Highlight Cards */
+
 .pb-feature-card {
     background-color: #262423;
     border: 1px solid #383533;
@@ -901,7 +901,7 @@ button.btn-outline-dark:hover,
     margin: 56px 0;
 }
 
-/* Venyu FAQ Accordion */
+
 .pb-faq-item {
     background-color: #262423 !important;
     border: 1px solid #383533 !important;
@@ -937,7 +937,7 @@ button.btn-outline-dark:hover,
     padding: 16px 20px;
 }
 
-/* Standard Cards, Badges, Hero & Tables (Used on Admin, Auth & Inner Pages) */
+
 .card {
     background-color: #FFFFFF;
     border: 1px solid #E2DDD2;
@@ -1036,7 +1036,7 @@ select:focus {
     border-radius: 14px;
 }
 
-/* Main Site Footer Only */
+
 body > footer {
     background-color: #1E1C1B;
     color: #F4F2EC;
@@ -1075,7 +1075,7 @@ body > footer {
     }
 }
 
-/* Venue Details & Gallery Showcase (book_court.php) */
+
 .pb-gallery-shell {
     background-color: #242221;
     border: 1px solid #383533;
@@ -1199,3 +1199,18 @@ body > footer {
     }
 }
 
+
+.pb-link-form {
+    display: inline;
+    margin: 0;
+}
+
+:where(button.pb-link-button) {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    text-align: inherit;
+    cursor: pointer;
+}
